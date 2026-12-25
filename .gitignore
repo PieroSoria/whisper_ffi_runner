@@ -1,0 +1,40 @@
+# Binarios y modelos descargados (generados en runtime o con tool/download_whisper.dart)
+/assets/bin/
+/assets/models/
+
+# Cache de fuentes de tool/build_whisper_macos.dart (macOS)
+.build/
+
+# Dart
+.dart_tool/
+.packages
+pubspec.lock
+build/
+doc/
+**/doc/api/
+/coverage/
+
+# IDE
+.vscode/
+.idea/
+*.iml
+*.ipr
+*.iws
+*.swp
+*.swo
+*~
+
+# OS
+.DS_Store
+Thumbs.db
+.desktop
+
+# Misc
+*.class
+*.log
+*.pyc
+.history
+.svn/
+migrate_working_dir/
+.atom/
+.buildlog/
