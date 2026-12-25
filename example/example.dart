@@ -14,10 +14,24 @@ import 'package:whisper_ffi_runner/whisper_ffi_runner.dart';
 Future<void> main(List<String> args) async {
   final runner = WhisperRunner();
 
-  // Inicialización: detecta la plataforma, descarga el binario `whisper-cli`
-  // y el modelo GGML si faltan, y verifica que el ejecutable arranca.
-  final init = await runner.initialize(modelName: 'tiny');
+  // Inicialización resiliente: detecta la plataforma, descarga el binario
+  // `whisper-cli` y el modelo GGML si faltan, y verifica que el ejecutable
+  // arranca. Con `throwOnError: false` (valor por defecto) NUNCA lanza: si el
+  // entorno no puede proporcionar el binario/modelo, devuelve
+  // `isAvailable == false` con el motivo. En macOS, `autoCompileMac: true`
+  // compila whisper.cpp desde fuentes si hay cmake + make y no hay binario.
+  final init = await runner.initialize(
+    modelName: 'tiny',
+    autoCompileMac: true,
+  );
   stdout.writeln('plataforma : ${init.platform.platformId}');
+  stdout.writeln('disponible  : ${init.isAvailable}');
+  if (!init.isAvailable) {
+    stderr.writeln('El runner no está disponible en este entorno:\n'
+        '${init.unavailableReason}');
+    exitCode = 1;
+    return;
+  }
   stdout.writeln('ejecutable : ${init.executablePath}');
   stdout.writeln('modelo     : ${init.modelPath}');
   stdout.writeln('descargado : ${init.wasDownloaded}');

@@ -10,17 +10,23 @@
 ///
 /// - [WhisperRunner]: fachada principal (`initialize`, `transcribe`,
 ///   `ensureReady`, `runWhisperCli`).
-/// - [WhisperInitResult]: estado tras [WhisperRunner.initialize].
+/// - [WhisperInitResult]: estado tras [WhisperRunner.initialize]
+///   (`isAvailable`, `unavailableReason`).
 /// - [WhisperTranscriptionResult], [WhisperSegment], [WhisperWordToken]:
 ///   objetos de dominio de la transcripción.
 /// - [WhisperPlatformInfo]: plataforma/arquitectura detectadas.
 /// - [WhisperBinaryManager]: descarga de binarios y modelos GGML.
 /// - [WhisperJsonParser]: parser del JSON que genera `whisper-cli`.
-/// - [WhisperException], [WhisperTimeoutException]: errores del paquete.
+/// - [buildWhisperCliOnMac], [checkMacToolchain], [MacToolchainStatus]:
+///   compilación de whisper.cpp en macOS (también vía el ejecutable
+///   `dart run whisper_ffi_runner:build_whisper_macos`).
+/// - [WhisperException], [WhisperNotAvailableException],
+///   [WhisperTimeoutException]: errores del paquete.
 library;
 
 export 'src/binary_manager.dart';
 export 'src/exceptions.dart';
+export 'src/macos_builder.dart';
 export 'src/models/whisper_init_result.dart';
 export 'src/models/whisper_transcription_result.dart';
 export 'src/platform.dart';

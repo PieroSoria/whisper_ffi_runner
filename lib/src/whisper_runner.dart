@@ -79,6 +79,7 @@ class WhisperRunner {
   String _defaultModelName = 'small';
   bool _ready = false;
   bool _wasDownloaded = false;
+  String? _unavailableReason;
 
   /// Costura de inyección para pruebas: si se define, [WhisperRunner] lanza
   /// los procesos hijo con esta función en lugar de `Process.start`.
@@ -135,6 +136,14 @@ class WhisperRunner {
   /// `true` si en la última inicialización hubo descargas automáticas.
   bool get wasDownloaded => _wasDownloaded;
 
+  /// Motivo por el que el runner NO está disponible en este entorno, o `null`
+  /// si [isReady]. Se rellena tras un [initialize] fallido con
+  /// `throwOnError: false` (valor por defecto).
+  ///
+  /// Reason the runner is unavailable in this environment, or `null` when
+  /// [isReady]. Filled after a failed [initialize] with `throwOnError: false`.
+  String? get unavailableReason => _unavailableReason;
+
   void _ensureReadyState() {
     if (!_ready) {
       throw StateError(
@@ -146,7 +155,16 @@ class WhisperRunner {
 
   /// Resuelve el ejecutable y el modelo por defecto (descargándolos si es
   /// necesario y no se proporcionaron rutas custom). Idempotente.
-  Future<void> ensureReady() async {
+  ///
+  /// En macOS, [autoCompileMac] permite compilar whisper.cpp desde fuentes
+  /// automáticamente si no hay binario local ni del sistema y hay `cmake` +
+  /// `make` en el PATH (ver [buildWhisperCliOnMac]).
+  ///
+  /// Lanza [WhisperNotAvailableException] si el entorno no puede proporcionar
+  /// el binario/modelo; [initialize] con `throwOnError: false` (por defecto)
+  /// convierte ese fallo en `WhisperInitResult.isAvailable == false` en lugar
+  /// de propagar la excepción.
+  Future<void> ensureReady({bool autoCompileMac = false}) async {
     if (_ready) return;
 
     final info = _binaryManager.platform;
@@ -158,6 +176,7 @@ class WhisperRunner {
     } else {
       _executablePath = await _binaryManager.ensureExecutable(
         allowDownload: true,
+        autoCompileMac: autoCompileMac,
       );
     }
 
@@ -172,63 +191,102 @@ class WhisperRunner {
         _binaryManager.executableWasDownloaded ||
         _binaryManager.modelWasDownloaded;
     _ready = true;
+    _unavailableReason = null;
   }
 
   /// Inicializa el runner y devuelve el estado de la inicialización:
-  /// plataforma detectada, rutas resueltas y si hubo descargas.
+  /// plataforma detectada, rutas resueltas, disponibilidad y si hubo
+  /// descargas.
+  ///
+  /// **Nunca rompe la aplicación host** con `throwOnError: false` (valor por
+  /// defecto): si el entorno no puede proporcionar el binario o el modelo
+  /// (p. ej. un macOS sin CMake, sin binario compilado y sin red), el método
+  /// devuelve un [WhisperInitResult] con `isAvailable == false` y
+  /// [WhisperInitResult.unavailableReason] describiendo el motivo, en lugar
+  /// de lanzar. Con `throwOnError: true` se comporta como antes (lanza
+  /// [WhisperException] / [WhisperNotAvailableException]).
   ///
   /// [modelName] es el nombre del modelo GGML a usar por defecto (`tiny`,
   /// `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`, variantes
   /// `.en`...). Si se proporcionó [WhisperRunner.customModelPath], este
   /// parámetro se ignora.
   ///
-  /// Lanza [WhisperException] si el ejecutable no se puede lokalizar/descargar
-  /// o si no arranca.
+  /// [autoCompileMac]: solo en macOS; si no hay binario disponible y existen
+  /// `cmake` + `make` en el PATH, compila whisper.cpp desde fuentes
+  /// automáticamente (una sola vez; el resultado queda cacheado en `assets/`).
   Future<WhisperInitResult> initialize({
     String modelName = 'small',
+    bool autoCompileMac = false,
+    bool throwOnError = false,
   }) async {
     _defaultModelName = modelName;
 
-    // Si ya estábamos listos pero cambió el modelo por defecto, re-resolver.
-    final wasReady = _ready;
-    if (wasReady && customModelPath == null) {
-      _modelPath = await _binaryManager.ensureModel(_defaultModelName);
-      _wasDownloaded =
-          _binaryManager.executableWasDownloaded ||
-          _binaryManager.modelWasDownloaded;
-    }
-
-    await ensureReady();
-
-    // Verificación opcional: ejecutar `--version` confirma que el binario
-    // arranca en esta plataforma (arquitectura correcta, DLLs presentes...).
-    String? version;
     try {
-      final run = await _runProcess(_executablePath!, const [
-        '--version',
-      ], const Duration(seconds: 30));
-      if (run.exitCode == 0) {
-        final firstLine = run.stdout
-            .trim()
-            .split('\n')
-            .firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
-        version = firstLine.trim().isEmpty ? null : firstLine.trim();
+      // Si ya estábamos listos pero cambió el modelo por defecto, re-resolver.
+      if (_ready && customModelPath == null) {
+        _modelPath = await _binaryManager.ensureModel(_defaultModelName);
+        _wasDownloaded =
+            _binaryManager.executableWasDownloaded ||
+            _binaryManager.modelWasDownloaded;
       }
-    } catch (_) {
-      // No bloqueamos la inicialización si `--version` falla.
-    }
 
-    return WhisperInitResult(
-      platform: _platform!,
-      executablePath: _executablePath!,
-      modelPath: _modelPath!,
-      wasDownloaded: _wasDownloaded,
-      executableVersion: version,
-    );
+      await ensureReady(autoCompileMac: autoCompileMac);
+
+      // Verificación opcional: ejecutar `--version` confirma que el binario
+      // arranca en esta plataforma (arquitectura correcta, DLLs presentes...).
+      String? version;
+      try {
+        final run = await _runProcess(_executablePath!, const [
+          '--version',
+        ], const Duration(seconds: 30));
+        if (run.exitCode == 0) {
+          final firstLine = run.stdout
+              .trim()
+              .split('\n')
+              .firstWhere((l) => l.trim().isNotEmpty, orElse: () => '');
+          version = firstLine.trim().isEmpty ? null : firstLine.trim();
+        }
+      } catch (_) {
+        // No bloqueamos la inicialización si `--version` falla.
+      }
+
+      return WhisperInitResult(
+        platform: _platform!,
+        executablePath: _executablePath,
+        modelPath: _modelPath,
+        wasDownloaded: _wasDownloaded,
+        executableVersion: version,
+        isAvailable: true,
+      );
+    } catch (e) {
+      if (throwOnError) rethrow;
+      // Modo resiliente (por defecto): se reporta el motivo en el resultado
+      // en vez de lanzar. El runner queda NO listo: [transcribe] lanzará
+      // [WhisperNotAvailableException] capturable hasta que el entorno se
+      // arregle (o se vuelva a llamar a initialize).
+      _ready = false;
+      _unavailableReason = e is WhisperException ? e.message : e.toString();
+      return WhisperInitResult(
+        platform: _binaryManager.platform,
+        executablePath: _executablePath,
+        modelPath: _modelPath,
+        wasDownloaded: _wasDownloaded,
+        isAvailable: false,
+        unavailableReason: _unavailableReason,
+      );
+    }
   }
 
   /// Transcribe [inputPath] con el modelo resuelto (o [modelPath] si se
   /// indica uno) y devuelve el resultado tipado.
+  ///
+  /// **Resiliencia**: si el entorno no puede proporcionar el binario/modelo
+  /// (runner no disponible), lanza [WhisperNotAvailableException] — una
+  /// subclase de [WhisperException] capturable — en vez de colapsar el
+  /// proceso host. El control de timeout termina (kill) el proceso hijo
+  /// colgado y el bloque `finally` elimina **todos** los temporales (WAV de
+  /// conversión y JSON de salida), incluso si la transcripción falla o
+  /// expira.
   ///
   /// - [inputPath]: archivo de audio o vídeo. Formatos nativos de
   ///   `whisper-cli`: wav, mp3, ogg, flac. Cualquier otra entrada (m4a, mp4,

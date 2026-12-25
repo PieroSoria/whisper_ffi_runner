@@ -35,6 +35,35 @@ class WhisperException implements Exception {
   }
 }
 
+/// Indica que el runner NO está disponible en este entorno: no se pudo
+/// lokalizar/descargar/compilar el binario `whisper-cli` ni el modelo GGML
+/// (p. ej. un macOS sin CMake, sin CLT y sin binario previo).
+///
+/// Signals that the runner is NOT available in this environment: the
+/// `whisper-cli` binary or the GGML model could not be located, downloaded
+/// or compiled. Extiende [WhisperException], por lo que un
+/// `catch (on WhisperException)` existente también lo captura.
+///
+/// Con [WhisperRunner.initialize]'s `throwOnError: false` (valor por
+/// defecto) esta condición NO se lanza: se reporta mediante
+/// `WhisperInitResult.isAvailable == false` y `unavailableReason`.
+class WhisperNotAvailableException extends WhisperException {
+  WhisperNotAvailableException(
+    super.message, {
+    super.exitCode,
+    super.stderr,
+    super.cause,
+  });
+
+  @override
+  String toString() {
+    final buffer = StringBuffer('WhisperNotAvailableException: $message');
+    if (stderr.isNotEmpty) buffer.write('\n$stderr');
+    if (cause != null) buffer.write('\nCause: $cause');
+    return buffer.toString();
+  }
+}
+
 /// Error lanzado cuando la transcripción excede el [timeout] especificado en
 /// [WhisperRunner.transcribe]. El proceso hijo se termina forzosamente
 /// (kill) para no bloquear la aplicación.

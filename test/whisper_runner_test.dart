@@ -317,6 +317,34 @@ void main() {
         expect(await manager.ensureExecutable(), built.path);
       },
     );
+
+    test(
+      'ensureExecutable lanza WhisperNotAvailableException si no hay ningún '
+      'binario (macOS sin CLI ni compilación automática)',
+      () async {
+        if (await _systemHasWhisperBinary()) {
+          markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
+              'PATH; la detección de sistema lo encontraría de verdad');
+        }
+        final tmp = Directory.systemTemp.createTempSync('whisper_macos_test_');
+        addTearDown(() {
+          try {
+            tmp.deleteSync(recursive: true);
+          } catch (_) {}
+        });
+        final manager = WhisperBinaryManager(
+          assetsDir: tmp.path,
+          platform: const WhisperPlatformInfo(
+            osName: 'macos',
+            cpuArch: 'arm64',
+          ),
+        );
+        await expectLater(
+          manager.ensureExecutable(),
+          throwsA(isA<WhisperNotAvailableException>()),
+        );
+      },
+    );
   });
 
   group('WhisperRunner (con fakes)', () {
@@ -523,4 +551,175 @@ void main() {
       expect(runner.isReady, isFalse);
     });
   });
+
+  group('Resiliencia (initialize/transcribe nunca rompen el host)', () {
+    late Directory tmpDir;
+
+    setUp(() {
+      tmpDir = Directory.systemTemp.createTempSync('whisper_resil_');
+    });
+
+    tearDown(() {
+      try {
+        tmpDir.deleteSync(recursive: true);
+      } catch (_) {}
+    });
+
+    // Manager con plataforma macOS simulada: en Windows/Linux no hay ningún
+    // binario gestionado, así que ensureExecutable debe declarar indisponibilidad.
+    WhisperBinaryManager macosManager() => WhisperBinaryManager(
+      assetsDir: tmpDir.path,
+      platform: const WhisperPlatformInfo(osName: 'macos', cpuArch: 'arm64'),
+    );
+
+    test(
+      'initialize con throwOnError: false (defecto) devuelve '
+      'isAvailable=false sin lanzar',
+      () async {
+        if (await _systemHasWhisperBinary()) {
+          markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
+              'PATH');
+        }
+        final runner = WhisperRunner(binaryManager: macosManager());
+        final init = await runner.initialize(modelName: 'tiny');
+
+        expect(init.isAvailable, isFalse);
+        expect(init.unavailableReason, isNotNull);
+        expect(init.unavailableReason, contains('whisper-cli'));
+        expect(init.executablePath, isNull);
+        expect(init.modelPath, isNull);
+        expect(init.platform.osName, 'macos');
+        expect(runner.isReady, isFalse);
+        expect(runner.unavailableReason, isNotNull);
+      },
+    );
+
+    test(
+      'initialize con throwOnError: true lanza '
+      'WhisperNotAvailableException',
+      () async {
+        if (await _systemHasWhisperBinary()) {
+          markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
+              'PATH');
+        }
+        final runner = WhisperRunner(binaryManager: macosManager());
+        await expectLater(
+          runner.initialize(modelName: 'tiny', throwOnError: true),
+          throwsA(isA<WhisperNotAvailableException>()),
+        );
+      },
+    );
+
+    test(
+      'transcribe lanza WhisperNotAvailableException capturable si el runner '
+      'no está disponible',
+      () async {
+        if (await _systemHasWhisperBinary()) {
+          markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
+              'PATH');
+        }
+        final runner = WhisperRunner(binaryManager: macosManager());
+        await expectLater(
+          runner.transcribe(inputPath: p.join(tmpDir.path, 'audio.wav')),
+          throwsA(isA<WhisperNotAvailableException>()),
+        );
+        expect(runner.isReady, isFalse);
+      },
+    );
+
+    test(
+      'autoCompileMac sin cmake/make no rompe initialize (modo resiliente)',
+      () async {
+        // En macOS con cmake+make esto compilaría whisper.cpp de verdad
+        // (prueba costosa: se omite); en Windows/Linux el builder rechaza
+        // compilar. En ambos casos initialize(throwOnError: false) debe
+        // devolver isAvailable=false sin lanzar.
+        final toolchain = await checkMacToolchain();
+        if (toolchain.canBuild) {
+          markTestSkipped('cmake+make disponibles: la compilación automática '
+              'real se verifica manualmente con tool/build_whisper_macos.dart');
+        }
+        final runner = WhisperRunner(binaryManager: macosManager());
+        final init = await runner.initialize(
+          modelName: 'tiny',
+          autoCompileMac: true,
+        );
+        expect(init.isAvailable, isFalse);
+        expect(runner.isReady, isFalse);
+      },
+    );
+
+    test('ensureModel con allowDownload:false lanza '
+        'WhisperNotAvailableException', () async {
+      final manager = WhisperBinaryManager(
+        assetsDir: tmpDir.path,
+        platform: const WhisperPlatformInfo(
+          osName: 'windows',
+          cpuArch: 'x86_64',
+        ),
+      );
+      await expectLater(
+        manager.ensureModel('modelo-ino-existente', allowDownload: false),
+        throwsA(isA<WhisperNotAvailableException>()),
+      );
+    });
+
+    test('checkMacToolchain reporta de forma consistente', () async {
+      final status = await checkMacToolchain();
+      expect(status.canBuild, status.cmake && status.make);
+      final expectedMissing =
+          [status.cmake, status.make, status.clang]
+              .where((ok) => !ok)
+              .length;
+      expect(status.missing.length, expectedMissing);
+    });
+
+    test('WhisperInitResult expone isAvailable/unavailableReason', () {
+      const result = WhisperInitResult(
+        platform: WhisperPlatformInfo(osName: 'macos', cpuArch: 'arm64'),
+        isAvailable: false,
+        unavailableReason: 'sin binario en macOS',
+      );
+      expect(result.isAvailable, isFalse);
+      expect(result.executablePath, isNull);
+      expect(result.modelPath, isNull);
+      expect(result.wasDownloaded, isFalse);
+      expect(result.toString(), contains('sin binario en macOS'));
+
+      const ok = WhisperInitResult(
+        platform: WhisperPlatformInfo(osName: 'linux', cpuArch: 'x86_64'),
+        executablePath: '/bin/whisper-cli',
+        modelPath: '/models/ggml-tiny.bin',
+      );
+      expect(ok.isAvailable, isTrue); // default
+      expect(ok.unavailableReason, isNull);
+    });
+
+    test('WhisperNotAvailableException es un WhisperException', () {
+      final e = WhisperNotAvailableException('entorno sin binario');
+      expect(e, isA<WhisperException>());
+      expect(e.toString(), contains('WhisperNotAvailableException'));
+      expect(e.toString(), contains('entorno sin binario'));
+    });
+  });
+}
+
+/// `true` si hay un `whisper-cli` o `whisper-cpp` del sistema en el PATH.
+///
+/// Los tests de "entorno no disponible" se omiten cuando existe uno: la
+/// detección de sistema (PATH/Homebrew) los encontraría de verdad y el
+/// escenario simulado dejaría de ser determinista.
+Future<bool> _systemHasWhisperBinary() async {
+  for (final name in const <String>['whisper-cli', 'whisper-cpp']) {
+    try {
+      final result = await Process.run(
+        Platform.isWindows ? 'where' : 'which',
+        <String>[name],
+      );
+      if (result.exitCode == 0) return true;
+    } catch (_) {
+      // where/which no disponible: se asume que no hay binario del sistema.
+    }
+  }
+  return false;
 }

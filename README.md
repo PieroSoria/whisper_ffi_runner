@@ -18,7 +18,7 @@ paquete y ejecución vía `Process` (sin FFI ni compilación nativa).
 |---|---|---|---|
 | Windows | ✅ | ✅ | Release de GitHub (`whisper-bin-x64.zip`, `whisper-bin-win-cpu-arm64.zip`) |
 | Linux | ✅ | ✅ | Release de GitHub (`whisper-bin-ubuntu-x64.tar.gz`, `whisper-bin-ubuntu-arm64.tar.gz`) |
-| macOS | ✅ | ✅ | Los releases upstream no publican CLI para macOS: se compila desde fuentes con `dart run whisper_ffi_runner:build_whisper_macos` (queda en `assets/bin/macos/<arch>/` y se usa solo). Alternativa: `customExecutablePath` |
+| macOS | ✅ | ✅ | Los releases upstream no publican CLI para macOS: se compila desde fuentes con `dart run whisper_ffi_runner:build_whisper_macos` o `initialize(autoCompileMac: true)` (queda en `assets/bin/macos/<arch>/` y se usa solo). Alternativa: `customExecutablePath` |
 
 El tag del release con binarios se resuelve automáticamente consultando la API
 de GitHub (los releases etiquetados por versión no publican assets; los
@@ -53,7 +53,20 @@ Future<void> main() async {
 
   // Inicializa: detecta la plataforma, descarga el binario whisper-cli y el
   // modelo GGML si faltan, y verifica que el ejecutable arranca.
-  final init = await runner.initialize(modelName: 'small');
+  //
+  // RESILIENCIA: con `throwOnError: false` (valor por defecto) initialize()
+  // NUNCA lanza: si el entorno no puede proporcionar el binario/modelo,
+  // devuelve isAvailable == false con unavailableReason. En macOS,
+  // `autoCompileMac: true` compila whisper.cpp desde fuentes si hay
+  // cmake + make y no hay binario disponible.
+  final init = await runner.initialize(
+    modelName: 'small',
+    autoCompileMac: true, // solo macOS; no-op en Windows/Linux
+  );
+  if (!init.isAvailable) {
+    print('Runner no disponible: ${init.unavailableReason}');
+    return; // la app host sigue viva
+  }
   print('Plataforma: ${init.platform.platformId}');
   print('Ejecutable: ${init.executablePath}');
   print('Modelo: ${init.modelPath}');
@@ -95,16 +108,23 @@ dart run tool/build_whisper_macos.dart  # compila whisper-cli en macOS (ver abaj
 
 Los releases de [whisper.cpp](https://github.com/ggml-org/whisper.cpp) no
 publican un CLI preconstruido para macOS (solo el xcframework para apps
-Swift/ObjC). El paquete lo resuelve con una sola compilación:
+Swift/ObjC). El paquete lo resuelve con una sola compilación, de forma
+manual o automática:
 
 ```sh
 # Requisitos (una vez):
-xcode-select --install        # Xcode Command Line Tools (clang, git)
+xcode-select --install        # Xcode Command Line Tools (clang, git, make)
 brew install cmake            # CMake
 
 # Compilar (Apple Silicon o Intel, nativo):
 dart run whisper_ffi_runner:build_whisper_macos
 ```
+
+También puede compilarse sin intervención manual desde el código:
+`initialize(autoCompileMac: true)` compila whisper.cpp automáticamente la
+primera vez que se usa en una macOS con `cmake` + `make` instalados (y deja
+el resultado cacheado en `assets/`, por lo que las siguientes veces no
+compila).
 
 El binario queda en `<paquete>/assets/bin/macos/<arch>/whisper-cli` y
 `WhisperRunner` lo usa automáticamente a partir de ahí (igual que en
@@ -134,11 +154,11 @@ ya presentes en el sistema (nada se descarga para esos recursos).
 
 | Miembro | Descripción |
 |---|---|
-| `Future<WhisperInitResult> initialize({String modelName = 'small'})` | Resuelve ejecutable + modelo (descargándolos si faltan) y verifica que arrancan (`--version`). |
-| `Future<WhisperTranscriptionResult> transcribe({required String inputPath, String? modelPath, String language = 'auto', Duration timeout, bool wordTimestamps = true})` | Transcribe un archivo. Formatos nativos: wav, mp3, ogg, flac; el resto se convierte a WAV 16 kHz mono con `ffmpeg` si está en el PATH. |
-| `Future<void> ensureReady()` | Idempotente: deja ejecutable y modelo resueltos. |
+| `Future<WhisperInitResult> initialize({String modelName = 'small', bool autoCompileMac = false, bool throwOnError = false})` | Resuelve ejecutable + modelo (descargándolos si faltan) y verifica que arrancan (`--version`). Con `throwOnError: false` (defecto) **nunca lanza**: devuelve `isAvailable == false` + `unavailableReason`. `autoCompileMac` (solo macOS) compila whisper.cpp automáticamente si hay `cmake` + `make`. |
+| `Future<WhisperTranscriptionResult> transcribe({required String inputPath, String? modelPath, String language = 'auto', Duration timeout, bool wordTimestamps = true})` | Transcribe un archivo. Formatos nativos: wav, mp3, ogg, flac; el resto se convierte a WAV 16 kHz mono con `ffmpeg` si está en el PATH. Si el runner no está disponible lanza `WhisperNotAvailableException` (capturable, subclase de `WhisperException`). |
+| `Future<void> ensureReady({bool autoCompileMac = false})` | Idempotente: deja ejecutable y modelo resueltos. |
 | `Future<WhisperProcessResult> runWhisperCli(List<String> args, {Duration timeout})` | Ejecuta `whisper-cli` con argumentos crudos (opciones avanzadas). |
-| `bool get isReady`, `String get executablePath`, `String get modelPath` | Estado tras `ensureReady`/`initialize`. |
+| `bool get isReady`, `String? get unavailableReason` | Estado tras `ensureReady`/`initialize`. |
 
 ### Modelos GGML
 
@@ -156,8 +176,9 @@ de solo lectura).
 
 ### Objetos de resultado
 
-- `WhisperInitResult`: `platform`, `executablePath`, `modelPath`,
-  `wasDownloaded`, `executableVersion`.
+- `WhisperInitResult`: `platform`, `executablePath` (`String?`), `modelPath`
+  (`String?`), `wasDownloaded`, `executableVersion`, `isAvailable`,
+  `unavailableReason`.
 - `WhisperTranscriptionResult`: `duration`, `language`, `text`, `segments`,
   `toJson()`.
 - `WhisperSegment`: `id`, `start`, `end` (segundos, double), `text`, `words`,
@@ -169,6 +190,10 @@ de solo lectura).
 - `WhisperException`: errores de localización/descarga, exit code != 0,
   entrada no convertible, JSON inválido. Lleva `exitCode`/`stderr` cuando
   aplica.
+- `WhisperNotAvailableException extends WhisperException`: el entorno no
+  puede proporcionar el binario/modelo (p. ej. macOS sin CMake, sin binario
+  y sin compilación automática). Con `initialize(throwOnError: false)` esta
+  condición se reporta vía `WhisperInitResult.isAvailable` en vez de lanzarse.
 - `WhisperTimeoutException extends WhisperException`: se lanza al exceder el
   `timeout` de `transcribe`; el proceso hijo se termina (kill) para no
   bloquear la aplicación. `Duration.zero` desactiva el timeout.

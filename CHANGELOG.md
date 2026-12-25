@@ -18,3 +18,10 @@
   `dart run whisper_ffi_runner:build_whisper_macos`) compila `whisper-cli`
   desde fuentes y lo instala en `assets/bin/macos/<arch>/`, de donde el
   gestor lo usa automáticamente.
+- Resiliencia: `initialize()` nunca lanza con `throwOnError: false` (valor
+  por defecto): devuelve `WhisperInitResult.isAvailable == false` +
+  `unavailableReason`. `initialize(autoCompileMac: true)` compila
+  whisper.cpp automáticamente en macOS si hay `cmake` + `make`. Nueva
+  excepción `WhisperNotAvailableException extends WhisperException` para
+  entornos sin binario/modelo. En macOS se buscan también binarios del
+  sistema llamados `whisper-cpp` además de `whisper-cli`.

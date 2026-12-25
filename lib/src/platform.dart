@@ -6,7 +6,7 @@ import 'exceptions.dart';
 /// ejecución.
 ///
 /// Detected platform information for the current run. Mismos patrones que
-/// `ffmpeg_ffi_runner`'s `PlatformInfo`: la detección usaprimero
+/// `ffmpeg_ffi_runner`'s `PlatformInfo`: la detección usa primero
 /// [Platform.version] (que incluye la arquitectura del embedder, p. ej.
 /// `on "windows_x64"`) y como fallback `uname -m` / variables de entorno.
 class WhisperPlatformInfo {

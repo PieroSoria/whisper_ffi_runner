@@ -7,6 +7,7 @@ import 'package:package_config/package_config.dart';
 import 'package:path/path.dart' as p;
 
 import 'exceptions.dart';
+import 'macos_builder.dart';
 import 'platform.dart';
 
 /// Metadatos de un release de GitHub de whisper.cpp ya resuelto.
@@ -40,9 +41,9 @@ class ResolvedRelease {
 ///   `whisper-cli` (+ sus DLL/`.so` vecinos) en
 ///   `<assets>/bin/<os>/<arch>/`. En macOS no existen binarios CLI
 ///   preconstruidos en los releases: se usa el compilado localmente con
-///   `tool/build_whisper_macos.dart` (`assets/bin/macos/<arch>/`), o bien un
-///   `whisper-cli` del sistema (PATH / Homebrew), o se exige
-///   [WhisperRunner.customExecutablePath].
+///   `tool/build_whisper_macos.dart` o `initialize(autoCompileMac: true)`
+///   (`assets/bin/macos/<arch>/`), o bien un `whisper-cli`/`whisper-cpp` del
+///   sistema (PATH / Homebrew), o se exige [WhisperRunner.customExecutablePath].
 /// - **Modelos**: descarga `ggml-<nombre>.bin` desde
 ///   `huggingface.co/ggerganov/whisper.cpp` y los guarda en `<assets>/models/`.
 ///
@@ -352,24 +353,52 @@ class WhisperBinaryManager {
   ///
   /// En macOS (donde los releases upstream no publican un CLI preconstruido)
   /// busca, en orden: 1) el binario construido localmente en
-  /// `<assets>/bin/macos/<arch>/` (con `tool/build_whisper_macos.dart` o
-  /// `dart run whisper_ffi_runner:build_whisper_macos`), 2) un `whisper-cli`
-  /// del sistema (PATH / rutas estándar de Homebrew). Si no hay ninguno,
-  /// lanza [WhisperException] con instrucciones.
-  Future<String> ensureExecutable({bool allowDownload = true}) async {
+  /// `<assets>/bin/macos/<arch>/`, 2) un binario del sistema
+  /// (`whisper-cli` o `whisper-cpp` en el PATH / `/opt/homebrew/bin` /
+  /// `/usr/local/bin`), 3) si [autoCompileMac] es `true` y hay `cmake` +
+  /// `make`, compila whisper.cpp desde fuentes automáticamente
+  /// ([buildWhisperCliOnMac]) e instala el resultado en `assets/`. Si nada
+  /// de esto funciona lanza [WhisperNotAvailableException] con instrucciones.
+  Future<String> ensureExecutable({
+    bool allowDownload = true,
+    bool autoCompileMac = false,
+  }) async {
     if (platform.osName == 'macos') {
-      // 1) Binario construido localmente (tool/build_whisper_macos.dart).
       final localPath = p.join(
         await assetsDir,
         'bin',
         platform.assetDirectory,
         platform.executableName,
       );
+
+      // 1) Binario construido localmente (tool/build_whisper_macos.dart o
+      //    auto-compilación vía initialize(autoCompileMac: true)).
       if (File(localPath).existsSync()) return localPath;
-      // 2) Instalado en el sistema (PATH / Homebrew).
+
+      // 2) Instalado en el sistema (PATH / Homebrew; `whisper-cli` o
+      //    `whisper-cpp` según cómo se haya instalado).
       final system = await _findSystemWhisperCli();
       if (system != null) return system;
-      throw WhisperException(
+
+      // 3) Compilación automática desde fuentes (opt-in).
+      if (autoCompileMac) {
+        final toolchain = await checkMacToolchain();
+        if (toolchain.canBuild) {
+          stderr.writeln(
+            '[whisper_ffi_runner] Compilando whisper.cpp desde fuentes '
+            '(autoCompileMac)...',
+          );
+          final built = await buildWhisperCliOnMac();
+          if (File(built).existsSync()) return built;
+        } else {
+          stderr.writeln(
+            '[whisper_ffi_runner] autoCompileMac activado pero faltan las '
+            'herramientas de compilación: ${toolchain.missing.join('; ')}.',
+          );
+        }
+      }
+
+      throw WhisperNotAvailableException(
         'No se encontró el binario "whisper-cli" en macOS. Los releases de '
         'whisper.cpp no publican un CLI preconstruido para macOS (solo el '
         'xcframework). Opciones:\n'
@@ -378,6 +407,8 @@ class WhisperBinaryManager {
         '     (o desde el checkout del paquete: dart run '
         'tool/build_whisper_macos.dart). Requiere las Xcode Command Line '
         'Tools (xcode-select --install) y CMake (brew install cmake).\n'
+        '  1b. Compilación automática en la inicialización: '
+        'initialize(autoCompileMac: true) (requiere cmake + make en el PATH).\n'
         '  2. Pasar la ruta de un binario propio: '
         'WhisperRunner(customExecutablePath: ...).\n'
         '  3. Ejecutar en Linux/Windows, donde el paquete descarga el binario '
@@ -390,7 +421,7 @@ class WhisperBinaryManager {
     if (File(exePath).existsSync()) return exePath;
 
     if (!allowDownload) {
-      throw WhisperException(
+      throw WhisperNotAvailableException(
         'Binario whisper-cli no encontrado en $exePath y la descarga '
         'automática está desactivada. Use '
         'WhisperRunner(customExecutablePath: ...) o active el auto-descarga.',
@@ -462,34 +493,38 @@ class WhisperBinaryManager {
     }
   }
 
-  /// Busca `whisper-cli` ya instalado en el sistema (macOS/Linux): PATH y
-  /// rutas estándar de Homebrew. Devuelve `null` si no aparece.
+  /// Busca un binario de whisper.cpp ya instalado en el sistema: PATH y
+  /// rutas estándar de Homebrew. En macOS también acepta el nombre alternativo
+  /// `whisper-cpp` (con el que algunos empaquetadores lo instalan). Devuelve
+  /// `null` si no aparece.
   Future<String?> _findSystemWhisperCli() async {
-    final name = platform.executableName;
-    try {
-      final result = await Process.run(
-        Platform.isWindows ? 'where' : 'which',
-        [name],
-      );
-      if (result.exitCode == 0) {
-        final firstLine = result.stdout
-            .toString()
-            .split('\n')
-            .map((l) => l.trim())
-            .firstWhere((l) => l.isNotEmpty, orElse: () => '');
-        if (firstLine.isNotEmpty && File(firstLine).existsSync()) {
-          return firstLine;
+    final names = <String>[
+      platform.executableName,
+      if (platform.osName == 'macos') 'whisper-cpp',
+    ];
+    final probe = Platform.isWindows ? 'where' : 'which';
+    for (final name in names) {
+      try {
+        final result = await Process.run(probe, <String>[name]);
+        if (result.exitCode == 0) {
+          final firstLine = result.stdout
+              .toString()
+              .split('\n')
+              .map((l) => l.trim())
+              .firstWhere((l) => l.isNotEmpty, orElse: () => '');
+          if (firstLine.isNotEmpty && File(firstLine).existsSync()) {
+            return firstLine;
+          }
         }
+      } catch (_) {
+        // `where`/`which` no disponible: se prueban las rutas fijas.
       }
-    } catch (_) {
-      // `where`/`which` no disponible: se prueban las rutas fijas.
     }
-    for (final dir in const [
-      '/opt/homebrew/bin',
-      '/usr/local/bin',
-    ]) {
-      final candidate = File(p.join(dir, name));
-      if (candidate.existsSync()) return candidate.path;
+    for (final dir in const <String>['/opt/homebrew/bin', '/usr/local/bin']) {
+      for (final name in names) {
+        final candidate = File(p.join(dir, name));
+        if (candidate.existsSync()) return candidate.path;
+      }
     }
     return null;
   }
@@ -530,7 +565,7 @@ class WhisperBinaryManager {
     }
 
     if (!allowDownload) {
-      throw WhisperException(
+      throw WhisperNotAvailableException(
         'Modelo GGML "$fileName" no encontrado en $dir y la descarga '
         'automática está desactivada.',
       );

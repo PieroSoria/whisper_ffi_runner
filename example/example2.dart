@@ -29,9 +29,18 @@ Future<void> main(List<String> args) async {
     // customModelPath: r'C:\models\ggml-small.bin',
   );
 
+  // Inicialización resiliente: nunca lanza con `throwOnError: false`
+  // (valor por defecto); si el entorno no puede proporcionar el binario o el
+  // modelo, devuelve isAvailable == false con el motivo. En macOS se puede
+  // añadir `autoCompileMac: true` para compilar whisper.cpp automáticamente.
   final init = await runner.initialize(modelName: modelName);
   stdout.writeln('listo: ${init.platform.platformId} '
-      '(descargado: ${init.wasDownloaded})');
+      '(descargado: ${init.wasDownloaded}, disponible: ${init.isAvailable})');
+  if (!init.isAvailable) {
+    stderr.writeln('runner no disponible: ${init.unavailableReason}');
+    exitCode = 1;
+    return;
+  }
 
   final result = await runner.transcribe(
     inputPath: input,
