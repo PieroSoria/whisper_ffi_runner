@@ -1,0 +1,93 @@
+name: Build and Release Whisper Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+jobs:
+  build:
+    name: Build ${{ matrix.target }}
+    permissions:
+      contents: write
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-latest
+            target: macos-arm64
+            artifact: whisper-cli-macos-arm64.tar.gz
+          - os: ubuntu-latest
+            target: linux-x86_64
+            artifact: whisper-cli-linux-x86_64.tar.gz
+          - os: windows-latest
+            target: windows-x86_64
+            artifact: whisper-cli-windows-x86_64.zip
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Checkout whisper.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggerganov/whisper.cpp
+          path: whisper.cpp
+          fetch-depth: 1
+
+      - name: Build whisper-cli (macOS / Linux)
+        if: matrix.os != 'windows-latest'
+        run: |
+          cd whisper.cpp
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release -j 4
+          mkdir -p bin
+          if [ -f build/bin/whisper-cli ]; then
+            cp build/bin/whisper-cli bin/whisper-cli
+          elif [ -f build/bin/main ]; then
+            cp build/bin/main bin/whisper-cli
+          fi
+          tar -czvf ../${{ matrix.artifact }} -C bin whisper-cli
+
+      - name: Build whisper-cli (Windows)
+        if: matrix.os == 'windows-latest'
+        run: |
+          cd whisper.cpp
+          cmake -B build -DCMAKE_BUILD_TYPE=Release
+          cmake --build build --config Release -j 4
+          mkdir bin
+          if (Test-Path build\bin\Release\whisper-cli.exe) {
+            copy build\bin\Release\whisper-cli.exe bin\whisper-cli.exe
+          } elseif (Test-Path build\bin\Release\main.exe) {
+            copy build\bin\Release\main.exe bin\whisper-cli.exe
+          }
+          Compress-Archive -Path bin\whisper-cli.exe -DestinationPath ..\${{ matrix.artifact }}
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.target }}
+          path: ${{ matrix.artifact }}
+
+  release:
+    needs: build
+    name: Publish GitHub Release
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Download all build artifacts
+        uses: actions/download-artifact@v4
+
+      - name: Create Release and Upload Assets
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            macos-arm64/whisper-cli-macos-arm64.tar.gz
+            linux-x86_64/whisper-cli-linux-x86_64.tar.gz
+            windows-x86_64/whisper-cli-windows-x86_64.zip
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
