@@ -4,7 +4,7 @@ description: >-
   whisper.cpp binary (whisper-cli) and its GGML models for offline
   speech-to-text transcription. Pure Dart (no Flutter): works in CLI apps,
   backends (Dart Frog), Docker and Flutter applications.
-version: 0.1.0
+version: 0.2.0
 
 repository: https://github.com/PieroSoria/whisper_ffi_runner
 

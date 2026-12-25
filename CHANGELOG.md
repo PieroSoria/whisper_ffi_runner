@@ -1,3 +1,10 @@
+## 0.2.0
+
+- Soporte 100% automático para descarga de binarios precompilados de `whisper-cli` en macOS (Apple Silicon `arm64` e Intel `x86_64`) desde los Releases de GitHub de `whisper_ffi_runner`.
+- Experiencia "zero-config" idéntica en macOS, Linux y Windows al ejecutar `WhisperRunner().initialize()`.
+- Flujo de GitHub Actions (`release_mac_binaries.yml`) para compilar y publicar `whisper-cli-macos-arm64.tar.gz` y `whisper-cli-macos-x86_64.tar.gz` en los releases del repositorio.
+- Actualización de `WhisperBinaryManager` con detección de arquitectura en macOS, otorgamiento automático de permisos de ejecución (`chmod +x`), y fallbacks secundarios a compilación local con CMake y detección de binarios del sistema si falla la descarga de red.
+
 ## 0.1.0
 
 - Versión inicial del paquete.

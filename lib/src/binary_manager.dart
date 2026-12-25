@@ -37,13 +37,12 @@ class ResolvedRelease {
 /// Gestiona la obtención del binario `whisper-cli` y de los modelos GGML.
 ///
 /// - **Binario**: descarga el archivo de release correspondiente a la
-///   plataforma actual desde GitHub (`ggml-org/whisper.cpp`) e instala
-///   `whisper-cli` (+ sus DLL/`.so` vecinos) en
-///   `<assets>/bin/<os>/<arch>/`. En macOS no existen binarios CLI
-///   preconstruidos en los releases: se usa el compilado localmente con
-///   `tool/build_whisper_macos.dart` o `initialize(autoCompileMac: true)`
-///   (`assets/bin/macos/<arch>/`), o bien un `whisper-cli`/`whisper-cpp` del
-///   sistema (PATH / Homebrew), o se exige [WhisperRunner.customExecutablePath].
+///   plataforma actual desde GitHub (`ggml-org/whisper.cpp` para Windows/Linux
+///   y `PieroSoria/whisper_ffi_runner` para macOS) e instala `whisper-cli`
+///   (+ sus DLL/`.so`/`.dylib` vecinos) en `<assets>/bin/<os>/<arch>/`. En macOS
+///   descarga automáticamente `whisper-cli-macos-<arch>.tar.gz` desde GitHub
+///   Releases de `whisper_ffi_runner`, ofreciendo compilación local con CMake y
+///   detección de binario del sistema como fallbacks secundarios.
 /// - **Modelos**: descarga `ggml-<nombre>.bin` desde
 ///   `huggingface.co/ggerganov/whisper.cpp` y los guarda en `<assets>/models/`.
 ///
@@ -53,6 +52,9 @@ class ResolvedRelease {
 class WhisperBinaryManager {
   /// Repositorio upstream de whisper.cpp en GitHub.
   static const String repo = 'ggml-org/whisper.cpp';
+
+  /// Repositorio propio de whisper_ffi_runner en GitHub (para artefactos de macOS).
+  static const String packageRepo = 'PieroSoria/whisper_ffi_runner';
 
   /// Base de las URLs de descarga de modelos GGML (Hugging Face).
   static const String hfModelBase =
@@ -102,6 +104,15 @@ class WhisperBinaryManager {
   /// `true` si [ensureModel] descargó el modelo en esta sesión.
   bool get modelWasDownloaded => _modelDownloaded;
 
+  /// Devuelve el repositorio de GitHub desde el que se descargan los binarios
+  /// para la plataforma dada.
+  static String repoForPlatform(WhisperPlatformInfo info) {
+    if (info.osName == 'macos') {
+      return packageRepo;
+    }
+    return repo;
+  }
+
   /// Directorio `<assets>` donde se instalan binarios y modelos.
   ///
   /// Orden de prioridad: valor pasado al constructor > variable de entorno
@@ -134,11 +145,13 @@ class WhisperBinaryManager {
   // Nombres de assets / URLs (puros, testeables)
   // ---------------------------------------------------------------------------
 
-  /// Nombre canónico del archivo de release con el binario para [info], o
-  /// `null` en macOS (los releases upstream no publican un CLI preconstruido
-  /// para macOS, solo el xcframework).
+  /// Nombre canónico del archivo de release con el binario para [info].
   static String? canonicalAssetNameFor(WhisperPlatformInfo info) {
     switch (info.osName) {
+      case 'macos':
+        return info.cpuArch == 'arm64'
+            ? 'whisper-cli-macos-arm64.tar.gz'
+            : 'whisper-cli-macos-x86_64.tar.gz';
       case 'windows':
         return info.cpuArch == 'arm64'
             ? 'whisper-bin-win-cpu-arm64.zip'
@@ -148,15 +161,19 @@ class WhisperBinaryManager {
             ? 'whisper-bin-ubuntu-arm64.tar.gz'
             : 'whisper-bin-ubuntu-x64.tar.gz';
       default:
-        return null; // macOS: sin binario CLI preconstruido.
+        return null;
     }
   }
 
   /// Patrón tolerante a cambios de nombre en los assets de los releases
   /// (la detección automática usa el nombre canónico y este patrón como
-  /// fallback). Devuelve `null` en macOS.
+  /// fallback).
   static RegExp? assetNamePatternFor(WhisperPlatformInfo info) {
     switch (info.osName) {
+      case 'macos':
+        return info.cpuArch == 'arm64'
+            ? RegExp(r'macos.*arm64.*\.tar\.gz$', caseSensitive: false)
+            : RegExp(r'macos.*x86_64.*\.tar\.gz$', caseSensitive: false);
       case 'windows':
         return info.cpuArch == 'arm64'
             ? RegExp(r'arm64.*\.zip$', caseSensitive: false)
@@ -170,9 +187,15 @@ class WhisperBinaryManager {
     }
   }
 
-  /// URL de descarga de un asset de un release de whisper.cpp.
-  static String releaseDownloadUrl(String tag, String assetName) =>
-      'https://github.com/$repo/releases/download/$tag/$assetName';
+  /// URL de descarga de un asset de un release de GitHub.
+  static String releaseDownloadUrl(
+    String tag,
+    String assetName, {
+    String? targetRepo,
+  }) {
+    final target = targetRepo ?? repo;
+    return 'https://github.com/$target/releases/download/$tag/$assetName';
+  }
 
   /// Nombre del archivo GGML para un nombre de modelo (p. ej. `small` ->
   /// `ggml-small.bin`; `small.en` -> `ggml-small.en.bin`; si ya viene con el
@@ -201,15 +224,16 @@ class WhisperBinaryManager {
   /// Orden de prioridad: [releaseTag] > variable de entorno [envReleaseTag] >
   /// cache estática > barrido de los 30 releases más recientes de la API de
   /// GitHub hasta encontrar uno con el asset adecuado.
-  Future<ResolvedRelease> resolveRelease() async {
+  Future<ResolvedRelease> resolveRelease({String? targetRepoOverride}) async {
     final cached = _resolvedRelease;
     if (cached != null) return cached;
 
+    final targetRepo = targetRepoOverride ?? repoForPlatform(platform);
     final override = releaseTag ?? Platform.environment[envReleaseTag];
     final client = httpClient ?? http.Client();
     try {
       if (override != null && override.isNotEmpty) {
-        final resolved = await _fetchReleaseByTag(client, override);
+        final resolved = await _fetchReleaseByTag(client, targetRepo, override);
         _tagCache = override;
         return _resolvedRelease = resolved;
       }
@@ -217,7 +241,7 @@ class WhisperBinaryManager {
       final cachedTag = _tagCache;
       if (cachedTag != null) {
         try {
-          final resolved = await _fetchReleaseByTag(client, cachedTag);
+          final resolved = await _fetchReleaseByTag(client, targetRepo, cachedTag);
           return _resolvedRelease = resolved;
         } catch (_) {
           // El tag cacheado ya no es válido: se barrerá la lista.
@@ -225,41 +249,45 @@ class WhisperBinaryManager {
       }
 
       final uri = Uri.parse(
-        'https://api.github.com/repos/$repo/releases?per_page=30',
+        'https://api.github.com/repos/$targetRepo/releases?per_page=30',
       );
       final response = await client
           .get(uri, headers: _githubHeaders)
           .timeout(timeout);
-      if (response.statusCode != 200) {
-        throw WhisperException(
-          'GitHub API respondió HTTP ${response.statusCode} al listar los '
-          'releases de $repo. URL: $uri\n'
-          'Posible rate-limit sin autenticación; puede fijarse el tag con la '
-          'variable de entorno $envReleaseTag.',
-        );
-      }
-      final decoded = jsonDecode(utf8.decode(response.bodyBytes));
-      if (decoded is! List) {
-        throw WhisperException(
-          'Respuesta inesperada de la API de GitHub (se esperaba una lista).',
-        );
-      }
-      for (final entry in decoded) {
-        if (entry is! Map) continue;
-        final resolved = _toResolvedRelease(entry);
-        if (resolved != null) {
-          _tagCache = resolved.tag;
-          return _resolvedRelease = resolved;
+      if (response.statusCode == 200) {
+        final decoded = jsonDecode(utf8.decode(response.bodyBytes));
+        if (decoded is List) {
+          for (final entry in decoded) {
+            if (entry is! Map) continue;
+            final resolved = _toResolvedRelease(entry, targetRepo: targetRepo);
+            if (resolved != null) {
+              _tagCache = resolved.tag;
+              return _resolvedRelease = resolved;
+            }
+          }
         }
       }
+
+      // Si la API de GitHub falló o no encontró release por API (p. ej. rate limit),
+      // intentamos el asset canónico en 'latest' directamente.
+      final canonical = canonicalAssetNameFor(platform);
+      if (canonical != null) {
+        return _resolvedRelease = ResolvedRelease(
+          tag: 'latest',
+          assetName: canonical,
+          downloadUrl:
+              'https://github.com/$targetRepo/releases/latest/download/$canonical',
+        );
+      }
+
       throw WhisperException(
-        'No se encontró ningún release reciente de $repo con binarios '
+        'No se encontró ningún release reciente de $targetRepo con binarios '
         'preconstruidos para ${platform.platformId}. Opciones: fijar el tag '
         'con $envReleaseTag, compilar desde fuentes o usar '
         'WhisperRunner(customExecutablePath: ...).',
       );
     } finally {
-      client.close();
+      if (httpClient == null) client.close();
     }
   }
 
@@ -270,17 +298,26 @@ class WhisperBinaryManager {
 
   Future<ResolvedRelease> _fetchReleaseByTag(
     http.Client client,
+    String targetRepo,
     String tag,
   ) async {
     final uri = Uri.parse(
-      'https://api.github.com/repos/$repo/releases/tags/$tag',
+      'https://api.github.com/repos/$targetRepo/releases/tags/$tag',
     );
     final response = await client
         .get(uri, headers: _githubHeaders)
         .timeout(timeout);
     if (response.statusCode != 200) {
+      final canonical = canonicalAssetNameFor(platform);
+      if (canonical != null) {
+        return ResolvedRelease(
+          tag: tag,
+          assetName: canonical,
+          downloadUrl: releaseDownloadUrl(tag, canonical, targetRepo: targetRepo),
+        );
+      }
       throw WhisperException(
-        'El release "$tag" de $repo no está disponible (HTTP '
+        'El release "$tag" de $targetRepo no está disponible (HTTP '
         '${response.statusCode}).',
       );
     }
@@ -288,10 +325,18 @@ class WhisperBinaryManager {
     if (decoded is! Map) {
       throw WhisperException('Respuesta inesperada de la API de GitHub.');
     }
-    final resolved = _toResolvedRelease(decoded);
+    final resolved = _toResolvedRelease(decoded, targetRepo: targetRepo);
     if (resolved == null) {
+      final canonical = canonicalAssetNameFor(platform);
+      if (canonical != null) {
+        return ResolvedRelease(
+          tag: tag,
+          assetName: canonical,
+          downloadUrl: releaseDownloadUrl(tag, canonical, targetRepo: targetRepo),
+        );
+      }
       throw WhisperException(
-        'El release "$tag" de $repo no contiene el binario necesario para '
+        'El release "$tag" de $targetRepo no contiene el binario necesario para '
         '${platform.platformId}.',
       );
     }
@@ -300,7 +345,10 @@ class WhisperBinaryManager {
 
   /// Extrae de un release de la API de GitHub el asset adecuado para la
   /// plataforma actual, o `null` si no lo tiene.
-  ResolvedRelease? _toResolvedRelease(Map<dynamic, dynamic> release) {
+  ResolvedRelease? _toResolvedRelease(
+    Map<dynamic, dynamic> release, {
+    required String targetRepo,
+  }) {
     final tagName = release['tag_name'];
     if (tagName is! String || tagName.isEmpty) return null;
     final assets = release['assets'];
@@ -308,7 +356,7 @@ class WhisperBinaryManager {
 
     final canonical = canonicalAssetNameFor(platform);
     final pattern = assetNamePatternFor(platform);
-    if (canonical == null && pattern == null) return null; // macOS.
+    if (canonical == null && pattern == null) return null;
 
     Map<dynamic, dynamic>? match;
     if (canonical != null) {
@@ -351,46 +399,76 @@ class WhisperBinaryManager {
   /// Devuelve la ruta al binario `whisper-cli` (o `whisper-cli.exe`),
   /// descargándolo e instalándolo si es necesario.
   ///
-  /// En macOS (donde los releases upstream no publican un CLI preconstruido)
-  /// busca, en orden: 1) el binario construido localmente en
-  /// `<assets>/bin/macos/<arch>/`, 2) un binario del sistema
-  /// (`whisper-cli` o `whisper-cpp` en el PATH / `/opt/homebrew/bin` /
-  /// `/usr/local/bin`), 3) si [autoCompileMac] es `true` y hay `cmake` +
-  /// `make`, compila whisper.cpp desde fuentes automáticamente
-  /// ([buildWhisperCliOnMac]) e instala el resultado en `assets/`. Si nada
-  /// de esto funciona lanza [WhisperNotAvailableException] con instrucciones.
+  /// En macOS intenta la descarga directa de `whisper-cli-macos-<arch>.tar.gz`
+  /// desde GitHub Releases (`PieroSoria/whisper_ffi_runner`). Si la descarga
+  /// no está disponible o falla por red:
+  /// 1) busca un binario instalado en el sistema (`whisper-cli` / `whisper-cpp`
+  ///    en PATH / Homebrew);
+  /// 2) si [autoCompileMac] es `true` o `cmake` + `make` están presentes en el
+  ///    sistema, compila whisper.cpp desde fuentes automáticamente;
+  /// 3) si nada funciona, lanza [WhisperNotAvailableException] sin romper el host.
   Future<String> ensureExecutable({
     bool allowDownload = true,
     bool autoCompileMac = false,
   }) async {
+    final binDir = p.join(await assetsDir, 'bin', platform.assetDirectory);
+    final exePath = p.join(binDir, platform.executableName);
+
+    // 1) Binario previamente instalado en assets/bin/<os>/<arch>/.
+    if (File(exePath).existsSync()) return exePath;
+
+    // 2) Descarga automática desde GitHub Releases (macOS, Windows o Linux).
+    if (allowDownload) {
+      _executableDownloaded = false;
+      try {
+        final release = await resolveRelease();
+        final tmpDir = Directory.systemTemp.createTempSync('whisper_bin_');
+        try {
+          stderr.writeln(
+            '[whisper_ffi_runner] Descargando ${release.assetName} '
+            '(${platform.platformId}, release ${release.tag})...',
+          );
+          final archivePath = p.join(tmpDir.path, release.assetName);
+          await _downloadFile(release.downloadUrl, archivePath);
+          final extractDir = p.join(tmpDir.path, 'extract');
+          await _extractArchive(archivePath, extractDir);
+          _installBinaries(extractDir, binDir);
+          if (File(exePath).existsSync()) {
+            _executableDownloaded = true;
+            stderr.writeln('[whisper_ffi_runner] Binarios instalados en $binDir');
+            return exePath;
+          }
+        } finally {
+          _deleteDirQuietly(tmpDir);
+        }
+      } catch (e) {
+        if (platform.osName == 'macos') {
+          stderr.writeln(
+            '[whisper_ffi_runner] No se pudo descargar el binario para macOS desde '
+            'GitHub Releases ($e). Probando fallbacks...',
+          );
+        } else {
+          rethrow;
+        }
+      }
+    }
+
+    // 3) Fallbacks específicos para macOS si la descarga directa no tuvo éxito o no estaba permitida.
     if (platform.osName == 'macos') {
-      final localPath = p.join(
-        await assetsDir,
-        'bin',
-        platform.assetDirectory,
-        platform.executableName,
-      );
-
-      // 1) Binario construido localmente (tool/build_whisper_macos.dart o
-      //    auto-compilación vía initialize(autoCompileMac: true)).
-      if (File(localPath).existsSync()) return localPath;
-
-      // 2) Instalado en el sistema (PATH / Homebrew; `whisper-cli` o
-      //    `whisper-cpp` según cómo se haya instalado).
+      // Fallback A: Binario del sistema (PATH / Homebrew).
       final system = await _findSystemWhisperCli();
       if (system != null) return system;
 
-      // 3) Compilación automática desde fuentes (opt-in).
-      if (autoCompileMac) {
-        final toolchain = await checkMacToolchain();
+      // Fallback B: Compilación local si cmake + make están presentes (o autoCompileMac es true).
+      final toolchain = await checkMacToolchain();
+      if (toolchain.canBuild || autoCompileMac) {
         if (toolchain.canBuild) {
           stderr.writeln(
-            '[whisper_ffi_runner] Compilando whisper.cpp desde fuentes '
-            '(autoCompileMac)...',
+            '[whisper_ffi_runner] Compilando whisper.cpp desde fuentes en macOS...',
           );
-          final built = await buildWhisperCliOnMac();
+          final built = await buildWhisperCliOnMac(assetsDir: await assetsDir);
           if (File(built).existsSync()) return built;
-        } else {
+        } else if (autoCompileMac) {
           stderr.writeln(
             '[whisper_ffi_runner] autoCompileMac activado pero faltan las '
             'herramientas de compilación: ${toolchain.missing.join('; ')}.',
@@ -399,26 +477,13 @@ class WhisperBinaryManager {
       }
 
       throw WhisperNotAvailableException(
-        'No se encontró el binario "whisper-cli" en macOS. Los releases de '
-        'whisper.cpp no publican un CLI preconstruido para macOS (solo el '
-        'xcframework). Opciones:\n'
-        '  1. Compilar desde fuentes (recomendado, una sola vez):\n'
-        '       dart run whisper_ffi_runner:build_whisper_macos\n'
-        '     (o desde el checkout del paquete: dart run '
-        'tool/build_whisper_macos.dart). Requiere las Xcode Command Line '
-        'Tools (xcode-select --install) y CMake (brew install cmake).\n'
-        '  1b. Compilación automática en la inicialización: '
-        'initialize(autoCompileMac: true) (requiere cmake + make en el PATH).\n'
-        '  2. Pasar la ruta de un binario propio: '
-        'WhisperRunner(customExecutablePath: ...).\n'
-        '  3. Ejecutar en Linux/Windows, donde el paquete descarga el binario '
-        'automáticamente.',
+        'No se encontró ni se pudo obtener el binario "whisper-cli" en macOS.\n'
+        '  - La descarga automática desde GitHub Releases falló o no está disponible.\n'
+        '  - Tampoco hay un "whisper-cli" instalado en el sistema (PATH / Homebrew).\n'
+        '  - No se pudo compilar localmente (faltan herramientas: ${toolchain.missing.join('; ')}).\n'
+        'Para compilar localmente, instale CMake (brew install cmake) y las Xcode CLT (xcode-select --install).',
       );
     }
-
-    final binDir = p.join(await assetsDir, 'bin', platform.assetDirectory);
-    final exePath = p.join(binDir, platform.executableName);
-    if (File(exePath).existsSync()) return exePath;
 
     if (!allowDownload) {
       throw WhisperNotAvailableException(
@@ -428,36 +493,13 @@ class WhisperBinaryManager {
       );
     }
 
-    _executableDownloaded = false;
-    final release = await resolveRelease();
-    final tmpDir = Directory.systemTemp.createTempSync('whisper_bin_');
-    try {
-      stderr.writeln(
-        '[whisper_ffi_runner] Descargando ${release.assetName} '
-        '(release ${release.tag})...',
-      );
-      final archivePath = p.join(tmpDir.path, release.assetName);
-      await _downloadFile(release.downloadUrl, archivePath);
-      final extractDir = p.join(tmpDir.path, 'extract');
-      await _extractArchive(archivePath, extractDir);
-      _installBinaries(extractDir, binDir);
-      if (!File(exePath).existsSync()) {
-        throw WhisperException(
-          'whisper-cli no quedó instalado en $exePath tras extraer '
-          '${release.assetName}.',
-        );
-      }
-      _executableDownloaded = true;
-      stderr.writeln('[whisper_ffi_runner] Binarios instalados en $binDir');
-      return exePath;
-    } finally {
-      _deleteDirQuietly(tmpDir);
-    }
+    throw WhisperNotAvailableException(
+      'No se pudo obtener el binario whisper-cli para ${platform.platformId}.',
+    );
   }
 
-  /// Copia `whisper-cli` (+ DLL en Windows, + `.so` en Linux) al directorio
-  /// destino. El binario necesita sus bibliotecas vecinas en el mismo
-  /// directorio para arrancar.
+  /// Copia `whisper-cli` (+ DLL en Windows, + `.so` en Linux, + `.dylib` en macOS)
+  /// al directorio destino.
   void _installBinaries(String sourceDir, String destDir) {
     Directory(destDir).createSync(recursive: true);
     final exeName = platform.executableName;
@@ -475,6 +517,9 @@ class WhisperBinaryManager {
       } else if (platform.osName == 'linux' &&
           name.startsWith('lib') &&
           name.contains('.so')) {
+        libs.add(entity);
+      } else if (platform.osName == 'macos' &&
+          (name.endsWith('.dylib') || name.startsWith('lib'))) {
         libs.add(entity);
       }
     }

@@ -18,7 +18,7 @@ paquete y ejecución vía `Process` (sin FFI ni compilación nativa).
 |---|---|---|---|
 | Windows | ✅ | ✅ | Release de GitHub (`whisper-bin-x64.zip`, `whisper-bin-win-cpu-arm64.zip`) |
 | Linux | ✅ | ✅ | Release de GitHub (`whisper-bin-ubuntu-x64.tar.gz`, `whisper-bin-ubuntu-arm64.tar.gz`) |
-| macOS | ✅ | ✅ | Los releases upstream no publican CLI para macOS: se compila desde fuentes con `dart run whisper_ffi_runner:build_whisper_macos` o `initialize(autoCompileMac: true)` (queda en `assets/bin/macos/<arch>/` y se usa solo). Alternativa: `customExecutablePath` |
+| macOS | ✅ | ✅ | Release de GitHub (`whisper-cli-macos-arm64.tar.gz`, `whisper-cli-macos-x86_64.tar.gz`). Zero-config 100% automático desde releases del paquete. Fallbacks a compilación local con CMake o binario del sistema |
 
 El tag del release con binarios se resuelve automáticamente consultando la API
 de GitHub (los releases etiquetados por versión no publican assets; los

@@ -242,12 +242,18 @@ void main() {
         ),
         'whisper-bin-ubuntu-arm64.tar.gz',
       );
-      // macOS: sin binario CLI preconstruido upstream.
+      // macOS: binario CLI preconstruido en GitHub releases de whisper_ffi_runner.
       expect(
         WhisperBinaryManager.canonicalAssetNameFor(
           const WhisperPlatformInfo(osName: 'macos', cpuArch: 'arm64'),
         ),
-        isNull,
+        'whisper-cli-macos-arm64.tar.gz',
+      );
+      expect(
+        WhisperBinaryManager.canonicalAssetNameFor(
+          const WhisperPlatformInfo(osName: 'macos', cpuArch: 'x86_64'),
+        ),
+        'whisper-cli-macos-x86_64.tar.gz',
       );
     });
 
@@ -275,6 +281,27 @@ void main() {
       );
     });
 
+    test('repoForPlatform por SO', () {
+      expect(
+        WhisperBinaryManager.repoForPlatform(
+          const WhisperPlatformInfo(osName: 'macos', cpuArch: 'arm64'),
+        ),
+        'PieroSoria/whisper_ffi_runner',
+      );
+      expect(
+        WhisperBinaryManager.repoForPlatform(
+          const WhisperPlatformInfo(osName: 'windows', cpuArch: 'x86_64'),
+        ),
+        'ggml-org/whisper.cpp',
+      );
+      expect(
+        WhisperBinaryManager.repoForPlatform(
+          const WhisperPlatformInfo(osName: 'linux', cpuArch: 'arm64'),
+        ),
+        'ggml-org/whisper.cpp',
+      );
+    });
+
     test('URLs de modelo y release', () {
       expect(
         WhisperBinaryManager.modelUrlFor('ggml-small.bin'),
@@ -285,6 +312,15 @@ void main() {
         WhisperBinaryManager.releaseDownloadUrl('b5907', 'whisper-bin-x64.zip'),
         'https://github.com/ggml-org/whisper.cpp/releases/download/b5907/'
         'whisper-bin-x64.zip',
+      );
+      expect(
+        WhisperBinaryManager.releaseDownloadUrl(
+          'v0.2.0',
+          'whisper-cli-macos-arm64.tar.gz',
+          targetRepo: WhisperBinaryManager.packageRepo,
+        ),
+        'https://github.com/PieroSoria/whisper_ffi_runner/releases/download/v0.2.0/'
+        'whisper-cli-macos-arm64.tar.gz',
       );
     });
   });

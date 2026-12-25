@@ -1,0 +1,93 @@
+name: Build & Release macOS Precompiled Binaries
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+    inputs:
+      whisper_ref:
+        description: 'whisper.cpp git tag/branch/ref to compile'
+        required: false
+        default: 'master'
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    name: Build macOS (${{ matrix.arch }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14 # Apple Silicon (arm64)
+            arch: arm64
+          - os: macos-13 # Intel (x86_64)
+            arch: x86_64
+    steps:
+      - name: Checkout whisper_ffi_runner
+        uses: actions/checkout@v4
+
+      - name: Checkout whisper.cpp
+        uses: actions/checkout@v4
+        with:
+          repository: ggml-org/whisper.cpp
+          path: whisper.cpp
+          ref: ${{ github.event.inputs.whisper_ref || 'master' }}
+
+      - name: Configure CMake
+        run: |
+          cmake -B build -S whisper.cpp \
+            -DCMAKE_BUILD_TYPE=Release \
+            -DWHISPER_BUILD_EXAMPLES=ON \
+            -DWHISPER_BUILD_TESTS=OFF
+
+      - name: Build whisper-cli
+        run: |
+          cmake --build build --config Release --target whisper-cli -j $(sysctl -n hw.ncpu)
+
+      - name: Package Binary
+        run: |
+          mkdir -p dist
+          CLI_PATH=$(find build -name whisper-cli -type f)
+          echo "Found whisper-cli at $CLI_PATH"
+          chmod +x "$CLI_PATH"
+          tar -czvf "dist/whisper-cli-macos-${{ matrix.arch }}.tar.gz" -C "$(dirname "$CLI_PATH")" whisper-cli
+
+      - name: Upload Artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: whisper-cli-macos-${{ matrix.arch }}.tar.gz
+          path: dist/whisper-cli-macos-${{ matrix.arch }}.tar.gz
+
+  release:
+    name: Publish Binaries to GitHub Release
+    needs: build-macos
+    if: startsWith(github.ref, 'refs/tags/') || github.event_name == 'workflow_dispatch'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Download arm64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: whisper-cli-macos-arm64.tar.gz
+          path: dist-release
+
+      - name: Download x86_64 artifact
+        uses: actions/download-artifact@v4
+        with:
+          name: whisper-cli-macos-x86_64.tar.gz
+          path: dist-release
+
+      - name: List Artifacts
+        run: ls -la dist-release/
+
+      - name: Upload to GitHub Release
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            dist-release/whisper-cli-macos-arm64.tar.gz
+            dist-release/whisper-cli-macos-x86_64.tar.gz
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
