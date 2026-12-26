@@ -51,7 +51,7 @@ dependencies:
   #
   # Para desarrollo local con cambios sin push, sustituir el bloque `git:` por:
   #   whisper_ffi_runner:
-  #     path: ../..
+  #     path: ..
   whisper_ffi_runner:
     git:
       url: https://github.com/PieroSoria/whisper_ffi_runner.git

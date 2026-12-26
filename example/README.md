@@ -42,7 +42,7 @@ $env:WHISPER_EXAMPLE_AUTOINIT = '1'
 
 El directorio se crea bajo el **directorio de trabajo** de la app:
 
-- `flutter test` / `flutter run` (desde este proyecto): `example/flutter_app/assets/`
+- `flutter test` / `flutter run` (desde este proyecto): `example/assets/`
 - ejecutable empaquetado: depende del CWD con el que se lance (típicamente la
   carpeta del `.exe`).
 
@@ -56,5 +56,5 @@ bloque `git:` por una dependencia de ruta:
 
 ```yaml
   whisper_ffi_runner:
-    path: ../..
+    path: ..
 ```

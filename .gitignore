@@ -3,8 +3,8 @@
 /assets/models/
 
 # Assets generados en runtime por el ejemplo Flutter (se crean bajo el CWD
-# de la app host al inicializar el runner; ver example/flutter_app)
-example/flutter_app/assets/
+# de la app host al inicializar el runner; ver example/)
+example/assets/
 
 # Cache de fuentes de tool/build_whisper_macos.dart (macOS)
 .build/

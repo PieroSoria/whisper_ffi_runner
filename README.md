@@ -95,14 +95,18 @@ Future<void> main() async {
 }
 ```
 
-Ejemplos ejecutables (desde la raíz del paquete):
+Ejemplos ejecutables:
 
 ```sh
-dart run example/example.dart            # descarga la muestra jfk.wav y transcribe
-dart run example/example2.dart audio.mp3 small es
+cd example && flutter pub get && flutter run -d windows  # app Flutter de ejemplo
 dart run tool/download_whisper.dart      # descarga manual de binario + modelos
 dart run tool/build_whisper_macos.dart  # compila whisper-cli en macOS (ver abajo)
 ```
+
+El ejemplo [`example/`](example/) es una app Flutter completa que consume
+`whisper_ffi_runner` como dependencia git y demuestra el flujo completo:
+inicialización, creación automática del directorio `assets/` de la app host y
+transcripción. Ver [`example/README.md`](example/README.md).
 
 ## macOS: compilar `whisper-cli` desde fuentes
 
