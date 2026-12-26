@@ -1,6 +1,8 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 
+import 'package:http/http.dart' as http;
 import 'package:path/path.dart' as p;
 import 'package:test/test.dart';
 
@@ -362,6 +364,10 @@ void main() {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH; la detección de sistema lo encontraría de verdad');
         }
+        if (await _systemCanBuildWhisper()) {
+          markTestSkipped('cmake+make disponibles: el fallback de macOS '
+              'compilaría whisper.cpp de verdad');
+        }
         final tmp = Directory.systemTemp.createTempSync('whisper_macos_test_');
         addTearDown(() {
           try {
@@ -374,6 +380,7 @@ void main() {
             osName: 'macos',
             cpuArch: 'arm64',
           ),
+          httpClient: _NoNetworkClient(),
         );
         await expectLater(
           manager.ensureExecutable(),
@@ -381,6 +388,97 @@ void main() {
         );
       },
     );
+  });
+
+  group('Directorio de assets (mismo procedimiento que ffmpeg_ffi_runner)', () {
+    test('fallback: <cwd>/assets se usa y se crea si no existe', () async {
+      final originalCwd = Directory.current;
+      final tmp = Directory.systemTemp.createTempSync('whisper_assets_');
+      addTearDown(() {
+        Directory.current = originalCwd;
+        try {
+          tmp.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+      Directory.current = tmp;
+
+      // Sin package_config alcanzable desde el CWD: fallback al CWD.
+      expect(
+        await WhisperBinaryManager.resolveDefaultAssetsDir(),
+        p.join(tmp.path, 'assets'),
+      );
+
+      // El getter crea la carpeta si no existe (mismo procedimiento que
+      // ffmpeg_ffi_runner: guardar lo que se necesita en su lugar).
+      final manager = WhisperBinaryManager();
+      expect(await manager.assetsDir, p.join(tmp.path, 'assets'));
+      expect(Directory(p.join(tmp.path, 'assets')).existsSync(), isTrue);
+    });
+
+    test('ruta relativa se resuelve respecto al CWD y se crea', () async {
+      final originalCwd = Directory.current;
+      final tmp = Directory.systemTemp.createTempSync('whisper_assets_rel_');
+      addTearDown(() {
+        Directory.current = originalCwd;
+        try {
+          tmp.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+      Directory.current = tmp;
+
+      final manager = WhisperBinaryManager(assetsDir: 'mis_assets');
+      expect(await manager.assetsDir, p.join(tmp.path, 'mis_assets'));
+      expect(Directory(p.join(tmp.path, 'mis_assets')).existsSync(), isTrue);
+    });
+
+    test('el assets/ del propio paquete solo se usa si ya existe', () async {
+      // Simula una dependencia hosteada (pub-cache): el paquete NO trae
+      // assets/ -> se cae al fallback <cwd>/assets (creándolo).
+      final originalCwd = Directory.current;
+      final fakePkg = Directory.systemTemp.createTempSync('whisper_fakepkg_');
+      final fakeApp = Directory.systemTemp.createTempSync('whisper_fakeapp_');
+      addTearDown(() {
+        Directory.current = originalCwd;
+        try {
+          fakePkg.deleteSync(recursive: true);
+        } catch (_) {}
+        try {
+          fakeApp.deleteSync(recursive: true);
+        } catch (_) {}
+      });
+
+      // package_config mínimo que apunta al "paquete" sin assets/.
+      final dartTool = Directory(p.join(fakeApp.path, '.dart_tool'))
+        ..createSync(recursive: true);
+      final configJson = jsonEncode(<String, dynamic>{
+        'configVersion': 2,
+        'packages': <Map<String, dynamic>>[
+          <String, dynamic>{
+            'name': 'whisper_ffi_runner',
+            'rootUri': Uri.file(fakePkg.path).toString(),
+            'packageUri': 'lib/',
+            'languageVersion': '3.12',
+          },
+        ],
+        'generated': '2026-12-26T00:00:00.000Z',
+        'generator': 'test',
+      });
+      File(p.join(dartTool.path, 'package_config.json'))
+          .writeAsStringSync(configJson);
+
+      Directory.current = fakeApp;
+      expect(
+        await WhisperBinaryManager.resolveDefaultAssetsDir(),
+        p.join(fakeApp.path, 'assets'),
+      );
+
+      // Si el paquete SÍ trae assets/ empaquetados, se usa el suyo.
+      Directory(p.join(fakePkg.path, 'assets')).createSync(recursive: true);
+      expect(
+        await WhisperBinaryManager.resolveDefaultAssetsDir(),
+        p.join(fakePkg.path, 'assets'),
+      );
+    });
   });
 
   group('WhisperRunner (con fakes)', () {
@@ -601,11 +699,15 @@ void main() {
       } catch (_) {}
     });
 
-    // Manager con plataforma macOS simulada: en Windows/Linux no hay ningún
-    // binario gestionado, así que ensureExecutable debe declarar indisponibilidad.
+    // Manager con plataforma macOS simulada y SIN red (el cliente HTTP falso
+    // lanza en cada petición): simula un entorno donde no se puede obtener el
+    // binario (ni descarga ni releases disponibles). Así los tests de
+    // resiliencia son deterministas y offline, aunque el repositorio tenga
+    // releases publicadas (p. ej. v1.0.0 con binarios macOS).
     WhisperBinaryManager macosManager() => WhisperBinaryManager(
       assetsDir: tmpDir.path,
       platform: const WhisperPlatformInfo(osName: 'macos', cpuArch: 'arm64'),
+      httpClient: _NoNetworkClient(),
     );
 
     test(
@@ -615,6 +717,10 @@ void main() {
         if (await _systemHasWhisperBinary()) {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH');
+        }
+        if (await _systemCanBuildWhisper()) {
+          markTestSkipped('cmake+make disponibles: el fallback de macOS '
+              'compilaría whisper.cpp de verdad');
         }
         final runner = WhisperRunner(binaryManager: macosManager());
         final init = await runner.initialize(modelName: 'tiny');
@@ -638,6 +744,10 @@ void main() {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH');
         }
+        if (await _systemCanBuildWhisper()) {
+          markTestSkipped('cmake+make disponibles: el fallback de macOS '
+              'compilaría whisper.cpp de verdad');
+        }
         final runner = WhisperRunner(binaryManager: macosManager());
         await expectLater(
           runner.initialize(modelName: 'tiny', throwOnError: true),
@@ -653,6 +763,10 @@ void main() {
         if (await _systemHasWhisperBinary()) {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH');
+        }
+        if (await _systemCanBuildWhisper()) {
+          markTestSkipped('cmake+make disponibles: el fallback de macOS '
+              'compilaría whisper.cpp de verdad');
         }
         final runner = WhisperRunner(binaryManager: macosManager());
         await expectLater(
@@ -758,4 +872,23 @@ Future<bool> _systemHasWhisperBinary() async {
     }
   }
   return false;
+}
+
+/// Cliente HTTP que simula un entorno sin red/releases: cualquier petición
+/// lanza [WhisperException]. Hace deterministas y offline los tests de
+/// "entorno no disponible", aunque el repositorio tenga releases publicadas
+/// (p. ej. la descarga del binario macOS de v1.0.0 ya no los rompe).
+class _NoNetworkClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    throw WhisperException('simulación de prueba: sin acceso a red');
+  }
+}
+
+/// `true` si cmake+make están en el PATH: los tests de "entorno no
+/// disponible" se omiten en ese caso, porque el fallback de macOS
+/// (compilación automática) intentaría compilar whisper.cpp de verdad.
+Future<bool> _systemCanBuildWhisper() async {
+  final toolchain = await checkMacToolchain();
+  return toolchain.canBuild;
 }

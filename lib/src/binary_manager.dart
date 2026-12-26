@@ -46,9 +46,12 @@ class ResolvedRelease {
 /// - **Modelos**: descarga `ggml-<nombre>.bin` desde
 ///   `huggingface.co/ggerganov/whisper.cpp` y los guarda en `<assets>/models/`.
 ///
-/// El directorio `<assets>` se resuelve automáticamente vía `package_config`
-/// (raíz del paquete + `/assets`) y puede fijarse con la variable de entorno
-/// `WHISPER_FFI_RUNNER_ASSETS` o pasándolo en el constructor.
+/// El directorio `<assets>` sigue el mismo procedimiento que
+/// `ffmpeg_ffi_runner`: ruta explícita (constructor o variable de entorno
+/// [WhisperBinaryManager.envAssetsDir]; una ruta relativa se interpreta
+/// respecto al directorio de trabajo actual) > `assets/` bajo la raíz del
+/// paquete (vía `package_config`) **solo si ya existe** > `<cwd>/assets`,
+/// que se **crea automáticamente si no existe**.
 class WhisperBinaryManager {
   /// Repositorio upstream de whisper.cpp en GitHub.
   static const String repo = 'ggml-org/whisper.cpp';
@@ -115,25 +118,49 @@ class WhisperBinaryManager {
 
   /// Directorio `<assets>` donde se instalan binarios y modelos.
   ///
-  /// Orden de prioridad: valor pasado al constructor > variable de entorno
-  /// [envAssetsDir] > `assets/` bajo la raíz del paquete (vía
-  /// `package_config`) > `<cwd>/assets`.
+  /// Mismo procedimiento que `ffmpeg_ffi_runner`:
+  ///
+  /// 1. Valor pasado al constructor o variable de entorno [envAssetsDir]
+  ///    (una ruta relativa se interpreta respecto al directorio de trabajo
+  ///    actual).
+  /// 2. `assets/` bajo la raíz del paquete (vía `package_config`) **solo si
+  ///    ya existe** — así un paquete que trae recursos empaquetados usa los
+  ///    suyos, pero una dependencia hosteada (pub-cache) no los escribe ahí.
+  /// 3. Fallback: `<cwd>/assets` — la carpeta de la aplicación host, que se
+  ///    **crea automáticamente si no existe**.
   Future<String> get assetsDir async {
-    if (_assetsDir != null) return _assetsDir!;
-    _assetsDir = await resolveDefaultAssetsDir();
+    final configured = _assetsDir ?? Platform.environment[envAssetsDir];
+    if (configured != null && configured.isNotEmpty) {
+      _assetsDir = resolveAgainstCwd(configured);
+    } else {
+      _assetsDir = await resolveDefaultAssetsDir();
+    }
+    // La carpeta se crea si no existe (mismo procedimiento que
+    // ffmpeg_ffi_runner: guardar lo que se necesita en su lugar).
+    Directory(_assetsDir!).createSync(recursive: true);
     return _assetsDir!;
   }
+
+  /// Resuelve [path] respecto al directorio de trabajo actual si es relativa
+  /// (misma convención que `FfmpegConfig.assetsBinDir`).
+  static String resolveAgainstCwd(String path) =>
+      p.isAbsolute(path) ? path : p.join(Directory.current.path, path);
 
   /// Resuelve el directorio `<assets>` por defecto (ver [assetsDir]).
   static Future<String> resolveDefaultAssetsDir() async {
     final envOverride = Platform.environment[envAssetsDir];
-    if (envOverride != null && envOverride.isNotEmpty) return envOverride;
+    if (envOverride != null && envOverride.isNotEmpty) {
+      return resolveAgainstCwd(envOverride);
+    }
     try {
       final config = await findPackageConfig(Directory.current);
       final pkg = config?['whisper_ffi_runner'];
       if (pkg != null) {
+        // Igual que ffmpeg_ffi_runner: solo se usa el `assets/` del propio
+        // paquete si YA existe (paquete que lo trae empaquetado). En una
+        // dependencia hosteada (pub-cache) no existe y se cae al fallback.
         final candidate = p.join(pkg.root.toFilePath(), 'assets');
-        if (Directory(p.dirname(candidate)).existsSync()) return candidate;
+        if (Directory(candidate).existsSync()) return candidate;
       }
     } catch (_) {
       // Sin package_config (p. ej. ejecutable compilado): se usa el CWD.

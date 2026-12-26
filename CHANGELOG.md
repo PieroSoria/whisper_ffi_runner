@@ -1,5 +1,6 @@
 ## 0.2.0
 
+- El directorio `<assets>` (modelos + binarios) sigue ahora el mismo procedimiento que `ffmpeg_ffi_runner`: ruta explícita (`WhisperBinaryManager(assetsDir: ...)` o `WHISPER_FFI_RUNNER_ASSETS`; una ruta relativa se resuelve respecto al CWD) > `assets/` del propio paquete **solo si ya existe** > `<cwd>/assets`, que se **crea automáticamente si no existe**. Así una dependencia hosteada (pub-cache) ya no escribe en la caché del paquete sino en la carpeta de la aplicación host.
 - Soporte 100% automático para descarga de binarios precompilados de `whisper-cli` en macOS (Apple Silicon `arm64` e Intel `x86_64`) desde los Releases de GitHub de `whisper_ffi_runner`.
 - Experiencia "zero-config" idéntica en macOS, Linux y Windows al ejecutar `WhisperRunner().initialize()`.
 - Flujo de GitHub Actions (`release_mac_binaries.yml`) para compilar y publicar `whisper-cli-macos-arm64.tar.gz` y `whisper-cli-macos-x86_64.tar.gz` en los releases del repositorio.
