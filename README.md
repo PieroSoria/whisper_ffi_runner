@@ -56,12 +56,10 @@ Future<void> main() async {
   //
   // RESILIENCIA: con `throwOnError: false` (valor por defecto) initialize()
   // NUNCA lanza: si el entorno no puede proporcionar el binario/modelo,
-  // devuelve isAvailable == false con unavailableReason. En macOS,
-  // `autoCompileMac: true` compila whisper.cpp desde fuentes si hay
-  // cmake + make y no hay binario disponible.
+  // devuelve isAvailable == false con unavailableReason. En macOS, la
+  // descarga es automática y si falla intenta compilación local si hay CMake.
   final init = await runner.initialize(
     modelName: 'small',
-    autoCompileMac: true, // solo macOS; no-op en Windows/Linux
   );
   if (!init.isAvailable) {
     print('Runner no disponible: ${init.unavailableReason}');
@@ -158,9 +156,9 @@ ya presentes en el sistema (nada se descarga para esos recursos).
 
 | Miembro | Descripción |
 |---|---|
-| `Future<WhisperInitResult> initialize({String modelName = 'small', bool autoCompileMac = false, bool throwOnError = false})` | Resuelve ejecutable + modelo (descargándolos si faltan) y verifica que arrancan (`--version`). Con `throwOnError: false` (defecto) **nunca lanza**: devuelve `isAvailable == false` + `unavailableReason`. `autoCompileMac` (solo macOS) compila whisper.cpp automáticamente si hay `cmake` + `make`. |
+| `Future<WhisperInitResult> initialize({String modelName = 'small', bool throwOnError = false})` | Resuelve ejecutable + modelo (descargándolos si faltan) y verifica que arrancan (`--version`). Con `throwOnError: false` (defecto) **nunca lanza**: devuelve `isAvailable == false` + `unavailableReason`. |
 | `Future<WhisperTranscriptionResult> transcribe({required String inputPath, String? modelPath, String language = 'auto', Duration timeout, bool wordTimestamps = true})` | Transcribe un archivo. Formatos nativos: wav, mp3, ogg, flac; el resto se convierte a WAV 16 kHz mono con `ffmpeg` si está en el PATH. Si el runner no está disponible lanza `WhisperNotAvailableException` (capturable, subclase de `WhisperException`). |
-| `Future<void> ensureReady({bool autoCompileMac = false})` | Idempotente: deja ejecutable y modelo resueltos. |
+| `Future<void> ensureReady()` | Idempotente: deja ejecutable y modelo resueltos. |
 | `Future<WhisperProcessResult> runWhisperCli(List<String> args, {Duration timeout})` | Ejecuta `whisper-cli` con argumentos crudos (opciones avanzadas). |
 | `bool get isReady`, `String? get unavailableReason` | Estado tras `ensureReady`/`initialize`. |
 

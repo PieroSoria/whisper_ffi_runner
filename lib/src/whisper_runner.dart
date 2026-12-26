@@ -156,15 +156,11 @@ class WhisperRunner {
   /// Resuelve el ejecutable y el modelo por defecto (descargándolos si es
   /// necesario y no se proporcionaron rutas custom). Idempotente.
   ///
-  /// En macOS, [autoCompileMac] permite compilar whisper.cpp desde fuentes
-  /// automáticamente si no hay binario local ni del sistema y hay `cmake` +
-  /// `make` en el PATH (ver [buildWhisperCliOnMac]).
-  ///
   /// Lanza [WhisperNotAvailableException] si el entorno no puede proporcionar
   /// el binario/modelo; [initialize] con `throwOnError: false` (por defecto)
   /// convierte ese fallo en `WhisperInitResult.isAvailable == false` en lugar
   /// de propagar la excepción.
-  Future<void> ensureReady({bool autoCompileMac = false}) async {
+  Future<void> ensureReady() async {
     if (_ready) return;
 
     final info = _binaryManager.platform;
@@ -176,7 +172,6 @@ class WhisperRunner {
     } else {
       _executablePath = await _binaryManager.ensureExecutable(
         allowDownload: true,
-        autoCompileMac: autoCompileMac,
       );
     }
 
@@ -210,13 +205,8 @@ class WhisperRunner {
   /// `base`, `small`, `medium`, `large-v3`, `large-v3-turbo`, variantes
   /// `.en`...). Si se proporcionó [WhisperRunner.customModelPath], este
   /// parámetro se ignora.
-  ///
-  /// [autoCompileMac]: solo en macOS; si no hay binario disponible y existen
-  /// `cmake` + `make` en el PATH, compila whisper.cpp desde fuentes
-  /// automáticamente (una sola vez; el resultado queda cacheado en `assets/`).
   Future<WhisperInitResult> initialize({
     String modelName = 'small',
-    bool autoCompileMac = false,
     bool throwOnError = false,
   }) async {
     _defaultModelName = modelName;
@@ -230,7 +220,7 @@ class WhisperRunner {
             _binaryManager.modelWasDownloaded;
       }
 
-      await ensureReady(autoCompileMac: autoCompileMac);
+      await ensureReady();
 
       // Verificación opcional: ejecutar `--version` confirma que el binario
       // arranca en esta plataforma (arquitectura correcta, DLLs presentes...).

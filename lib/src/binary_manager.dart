@@ -431,12 +431,11 @@ class WhisperBinaryManager {
   /// no está disponible o falla por red:
   /// 1) busca un binario instalado en el sistema (`whisper-cli` / `whisper-cpp`
   ///    en PATH / Homebrew);
-  /// 2) si [autoCompileMac] es `true` o `cmake` + `make` están presentes en el
-  ///    sistema, compila whisper.cpp desde fuentes automáticamente;
+  /// 2) si `cmake` + `make` están presentes en el sistema, compila whisper.cpp
+  ///    desde fuentes automáticamente;
   /// 3) si nada funciona, lanza [WhisperNotAvailableException] sin romper el host.
   Future<String> ensureExecutable({
     bool allowDownload = true,
-    bool autoCompileMac = false,
   }) async {
     final binDir = p.join(await assetsDir, 'bin', platform.assetDirectory);
     final exePath = p.join(binDir, platform.executableName);
@@ -486,21 +485,19 @@ class WhisperBinaryManager {
       final system = await _findSystemWhisperCli();
       if (system != null) return system;
 
-      // Fallback B: Compilación local si cmake + make están presentes (o autoCompileMac es true).
+      // Fallback B: Compilación local con CMake si está disponible.
       final toolchain = await checkMacToolchain();
-      if (toolchain.canBuild || autoCompileMac) {
-        if (toolchain.canBuild) {
-          stderr.writeln(
-            '[whisper_ffi_runner] Compilando whisper.cpp desde fuentes en macOS...',
-          );
-          final built = await buildWhisperCliOnMac(assetsDir: await assetsDir);
-          if (File(built).existsSync()) return built;
-        } else if (autoCompileMac) {
-          stderr.writeln(
-            '[whisper_ffi_runner] autoCompileMac activado pero faltan las '
-            'herramientas de compilación: ${toolchain.missing.join('; ')}.',
-          );
-        }
+      if (toolchain.canBuild) {
+        stderr.writeln(
+          '[whisper_ffi_runner] Compilando whisper.cpp desde fuentes en macOS...',
+        );
+        final built = await buildWhisperCliOnMac(assetsDir: await assetsDir);
+        if (File(built).existsSync()) return built;
+      } else {
+        stderr.writeln(
+          '[whisper_ffi_runner] No se pudo compilar localmente en macOS. '
+          'Faltan las herramientas de compilación: ${toolchain.missing.join('; ')}.',
+        );
       }
 
       throw WhisperNotAvailableException(

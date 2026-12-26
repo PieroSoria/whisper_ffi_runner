@@ -91,7 +91,6 @@ class _ExampleHomeState extends State<ExampleHome> {
     try {
       final init = await _runner.initialize(
         modelName: 'tiny',
-        autoCompileMac: true,
       );
       // El getter `assetsDir` resuelve (y crea si hace falta) el directorio
       // donde se guardan binario y modelos: <cwd>/assets en una app host.

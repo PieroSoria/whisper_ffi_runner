@@ -405,14 +405,14 @@ void main() {
       // Sin package_config alcanzable desde el CWD: fallback al CWD.
       expect(
         await WhisperBinaryManager.resolveDefaultAssetsDir(),
-        p.join(tmp.path, 'assets'),
+        p.join(Directory.current.path, 'assets'),
       );
 
       // El getter crea la carpeta si no existe (mismo procedimiento que
       // ffmpeg_ffi_runner: guardar lo que se necesita en su lugar).
       final manager = WhisperBinaryManager();
-      expect(await manager.assetsDir, p.join(tmp.path, 'assets'));
-      expect(Directory(p.join(tmp.path, 'assets')).existsSync(), isTrue);
+      expect(await manager.assetsDir, p.join(Directory.current.path, 'assets'));
+      expect(Directory(p.join(Directory.current.path, 'assets')).existsSync(), isTrue);
     });
 
     test('ruta relativa se resuelve respecto al CWD y se crea', () async {
@@ -427,8 +427,8 @@ void main() {
       Directory.current = tmp;
 
       final manager = WhisperBinaryManager(assetsDir: 'mis_assets');
-      expect(await manager.assetsDir, p.join(tmp.path, 'mis_assets'));
-      expect(Directory(p.join(tmp.path, 'mis_assets')).existsSync(), isTrue);
+      expect(await manager.assetsDir, p.join(Directory.current.path, 'mis_assets'));
+      expect(Directory(p.join(Directory.current.path, 'mis_assets')).existsSync(), isTrue);
     });
 
     test('el assets/ del propio paquete solo se usa si ya existe', () async {
@@ -469,7 +469,7 @@ void main() {
       Directory.current = fakeApp;
       expect(
         await WhisperBinaryManager.resolveDefaultAssetsDir(),
-        p.join(fakeApp.path, 'assets'),
+        p.join(Directory.current.path, 'assets'),
       );
 
       // Si el paquete SÍ trae assets/ empaquetados, se usa el suyo.
@@ -778,12 +778,8 @@ void main() {
     );
 
     test(
-      'autoCompileMac sin cmake/make no rompe initialize (modo resiliente)',
+      'compilación local sin cmake/make no rompe initialize en macOS (modo resiliente)',
       () async {
-        // En macOS con cmake+make esto compilaría whisper.cpp de verdad
-        // (prueba costosa: se omite); en Windows/Linux el builder rechaza
-        // compilar. En ambos casos initialize(throwOnError: false) debe
-        // devolver isAvailable=false sin lanzar.
         final toolchain = await checkMacToolchain();
         if (toolchain.canBuild) {
           markTestSkipped('cmake+make disponibles: la compilación automática '
@@ -792,7 +788,6 @@ void main() {
         final runner = WhisperRunner(binaryManager: macosManager());
         final init = await runner.initialize(
           modelName: 'tiny',
-          autoCompileMac: true,
         );
         expect(init.isAvailable, isFalse);
         expect(runner.isReady, isFalse);

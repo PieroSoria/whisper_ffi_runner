@@ -9,8 +9,7 @@
 //
 // Este script es un CLI delgado: la lógica vive en
 // `lib/src/macos_builder.dart` (buildWhisperCliOnMac), que también puede
-// invocarse programáticamente con `WhisperRunner.initialize(
-// autoCompileMac: true)`.
+// invocarse programáticamente cuando se necesita compilar localmente.
 //
 // Requisitos (macOS):
 //   * Xcode Command Line Tools (clang/clang++, git):  xcode-select --install

@@ -20,9 +20,8 @@ typedef WhisperBuildLog = void Function(String line);
 /// Estado de las herramientas necesarias para compilar whisper.cpp en macOS.
 ///
 /// Build toolchain status for compiling whisper.cpp on macOS. `cmake` y `make`
-/// son las herramientas que [WhisperRunner.initialize]'s `autoCompileMac`
-/// exige antes de compilar automáticamente; `clang` viene con las Xcode
-/// Command Line Tools y [buildWhisperCliOnMac] también lo verifica.
+/// son las herramientas requeridas para compilar localmente; `clang` viene con
+/// las Xcode Command Line Tools y [buildWhisperCliOnMac] también lo verifica.
 class MacToolchainStatus {
   /// `true` si `cmake` responde a `--version`.
   final bool cmake;
