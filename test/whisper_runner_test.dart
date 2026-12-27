@@ -363,10 +363,12 @@ void main() {
         if (await _systemHasWhisperBinary()) {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH; la detección de sistema lo encontraría de verdad');
+          return;
         }
         if (await _systemCanBuildWhisper()) {
           markTestSkipped('cmake+make disponibles: el fallback de macOS '
               'compilaría whisper.cpp de verdad');
+          return;
         }
         final tmp = Directory.systemTemp.createTempSync('whisper_macos_test_');
         addTearDown(() {
@@ -431,9 +433,10 @@ void main() {
       expect(Directory(p.join(Directory.current.path, 'mis_assets')).existsSync(), isTrue);
     });
 
-    test('el assets/ del propio paquete solo se usa si ya existe', () async {
-      // Simula una dependencia hosteada (pub-cache): el paquete NO trae
-      // assets/ -> se cae al fallback <cwd>/assets (creándolo).
+    test('siempre usa <cwd>/assets aunque el paquete tenga assets/', () async {
+      // El assets/ debe estar SIEMPRE en el proyecto donde se usa el paquete
+      // (la app host), nunca en el directorio del paquete mismo (que puede
+      // estar en pub-cache y ser de solo lectura).
       final originalCwd = Directory.current;
       final fakePkg = Directory.systemTemp.createTempSync('whisper_fakepkg_');
       final fakeApp = Directory.systemTemp.createTempSync('whisper_fakeapp_');
@@ -447,7 +450,7 @@ void main() {
         } catch (_) {}
       });
 
-      // package_config mínimo que apunta al "paquete" sin assets/.
+      // package_config mínimo que apunta al "paquete" CON assets/.
       final dartTool = Directory(p.join(fakeApp.path, '.dart_tool'))
         ..createSync(recursive: true);
       final configJson = jsonEncode(<String, dynamic>{
@@ -466,17 +469,14 @@ void main() {
       File(p.join(dartTool.path, 'package_config.json'))
           .writeAsStringSync(configJson);
 
+      // El paquete SÍ trae assets/ empaquetados, pero NO se usa: siempre
+      // se escribe bajo el CWD (la app host).
+      Directory(p.join(fakePkg.path, 'assets')).createSync(recursive: true);
+
       Directory.current = fakeApp;
       expect(
         await WhisperBinaryManager.resolveDefaultAssetsDir(),
         p.join(Directory.current.path, 'assets'),
-      );
-
-      // Si el paquete SÍ trae assets/ empaquetados, se usa el suyo.
-      Directory(p.join(fakePkg.path, 'assets')).createSync(recursive: true);
-      expect(
-        await WhisperBinaryManager.resolveDefaultAssetsDir(),
-        p.join(fakePkg.path, 'assets'),
       );
     });
   });
@@ -717,10 +717,12 @@ void main() {
         if (await _systemHasWhisperBinary()) {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH');
+          return;
         }
         if (await _systemCanBuildWhisper()) {
           markTestSkipped('cmake+make disponibles: el fallback de macOS '
               'compilaría whisper.cpp de verdad');
+          return;
         }
         final runner = WhisperRunner(binaryManager: macosManager());
         final init = await runner.initialize(modelName: 'tiny');
@@ -743,10 +745,12 @@ void main() {
         if (await _systemHasWhisperBinary()) {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH');
+          return;
         }
         if (await _systemCanBuildWhisper()) {
           markTestSkipped('cmake+make disponibles: el fallback de macOS '
               'compilaría whisper.cpp de verdad');
+          return;
         }
         final runner = WhisperRunner(binaryManager: macosManager());
         await expectLater(
@@ -763,10 +767,12 @@ void main() {
         if (await _systemHasWhisperBinary()) {
           markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
               'PATH');
+          return;
         }
         if (await _systemCanBuildWhisper()) {
           markTestSkipped('cmake+make disponibles: el fallback de macOS '
               'compilaría whisper.cpp de verdad');
+          return;
         }
         final runner = WhisperRunner(binaryManager: macosManager());
         await expectLater(
@@ -784,6 +790,7 @@ void main() {
         if (toolchain.canBuild) {
           markTestSkipped('cmake+make disponibles: la compilación automática '
               'real se verifica manualmente con tool/build_whisper_macos.dart');
+          return;
         }
         final runner = WhisperRunner(binaryManager: macosManager());
         final init = await runner.initialize(
@@ -846,6 +853,39 @@ void main() {
       expect(e.toString(), contains('WhisperNotAvailableException'));
       expect(e.toString(), contains('entorno sin binario'));
     });
+
+    // Regression test: el asset macOS del release v1.0.0 contiene solo el
+    // ejecutable `whisper-cli` (sin las `.dylib` vecinas), y ese binario
+    // referencia `@rpath/libwhisper.1.dylib`. Sin validar que el binario
+    // descargado ARRANCA, `ensureExecutable` lo daba por bueno y todo
+    // `transcribe` fallaba con "Library not loaded". El manager debe detectar
+    // el binario inservible y caer al fallback de compilación local (o lanzar
+    // [WhisperNotAvailableException] si tampoco se puede compilar).
+    test(
+      'ensureExecutable no acepta un binario descargado que no arranca '
+      '(macOS: release sin dylibs) y cae al fallback de compilación',
+      () async {
+        if (await _systemHasWhisperBinary()) {
+          markTestSkipped('hay un whisper-cli/whisper-cpp del sistema en el '
+              'PATH; la detección de sistema lo encontraría de verdad');
+          return;
+        }
+        if (await _systemCanBuildWhisper()) {
+          markTestSkipped('cmake+make disponibles: el fallback de macOS '
+              'compilaría whisper.cpp de verdad');
+          return;
+        }
+        final manager = WhisperBinaryManager(
+          assetsDir: tmpDir.path,
+          platform: const WhisperPlatformInfo(osName: 'macos', cpuArch: 'arm64'),
+          httpClient: _NoReleasesClient(),
+        );
+        await expectLater(
+          manager.ensureExecutable(),
+          throwsA(isA<WhisperNotAvailableException>()),
+        );
+      },
+    );
   });
 }
 
@@ -886,4 +926,15 @@ class _NoNetworkClient extends http.BaseClient {
 Future<bool> _systemCanBuildWhisper() async {
   final toolchain = await checkMacToolchain();
   return toolchain.canBuild;
+}
+
+/// Cliente HTTP que simula un entorno sin releases accesibles: cualquier
+/// petición lanza [WhisperException]. A diferencia de [_NoNetworkClient],
+/// permite que el paquete resuelva el release y obtenga la URL de descarga
+/// (así se prueba el flujo completo hasta el intento de descarga fallido).
+class _NoReleasesClient extends http.BaseClient {
+  @override
+  Future<http.StreamedResponse> send(http.BaseRequest request) async {
+    throw WhisperException('simulación de prueba: releases no disponibles');
+  }
 }

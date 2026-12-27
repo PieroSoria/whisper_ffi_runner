@@ -23,7 +23,9 @@ void main() {
       if (tempDir.existsSync()) tempDir.deleteSync(recursive: true);
     });
 
-    final expected = Directory(p.join(tempDir.path, 'assets'));
+    // Usar Directory.current (no tempDir.path): en macOS /var es un symlink a
+    // /private/var y el CWD se canonicaliza a /private/var/...
+    final expected = Directory(p.join(Directory.current.path, 'assets'));
     expect(expected.existsSync(), isFalse, reason: 'no debe existir aún');
 
     final manager = WhisperBinaryManager();

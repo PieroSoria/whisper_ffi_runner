@@ -29,14 +29,27 @@ flutter test                  # incluye test/assets_dir_test.dart
 `test/assets_dir_test.dart` verifica de forma determinista que el directorio
 `assets/` se crea bajo el CWD de la app (escenario de una aplicación host).
 
-Para verificar el `.exe` real sin interactuar con la GUI, lanza la app con
-`WHISPER_EXAMPLE_AUTOINIT=1`: el runner se inicializa al arrancar y crea el
-directorio `assets/` (descargando binario y modelo):
+Para verificar el ejecutable real sin interactuar con la GUI, lanza la app con
+`WHISPER_EXAMPLE_AUTOINIT=1`: el runner se inicializa al arrancar, crea el
+directorio `assets/` y descarga el binario y el modelo. Añadiendo
+`WHISPER_EXAMPLE_AUTOTRANSCRIBE=1` además transcribe la muestra JFK al
+terminar la inicialización (todo se registra también en stdout):
 
 ```powershell
 $env:WHISPER_EXAMPLE_AUTOINIT = '1'
+$env:WHISPER_EXAMPLE_AUTOTRANSCRIBE = '1'
 .\build\windows\x64\runner\Release\whisper_flutter_example.exe
 ```
+
+```sh
+WHISPER_EXAMPLE_AUTOINIT=1 WHISPER_EXAMPLE_AUTOTRANSCRIBE=1 \
+  ./build/macos/Build/Products/Debug/whisper_flutter_example.app/Contents/MacOS/whisper_flutter_example
+```
+
+En macOS el sandbox está desactivado en `Runner/DebugProfile.entitlements` y
+`Runner/Release.entitlements` para que el CWD sea el proyecto (y los assets
+queden en `example/assets/`, no en el contenedor de la app) y para poder
+ejecutar el `whisper-cli` descargado.
 
 ## Dónde se crean los assets
 

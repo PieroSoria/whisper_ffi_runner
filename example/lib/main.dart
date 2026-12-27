@@ -65,8 +65,19 @@ class _ExampleHomeState extends State<ExampleHome> {
     // Hook de verificación automática: con WHISPER_EXAMPLE_AUTOINIT=1 el runner
     // se inicializa al arrancar (crea assets/ y descarga binario + modelo),
     // lo que permite comprobar el procedimiento de assets sin interactuar.
+    // Con WHISPER_EXAMPLE_AUTOTRANSCRIBE=1 además transcribe la muestra JFK
+    // tras inicializar (verificación end-to-end sin GUI).
     if (Platform.environment['WHISPER_EXAMPLE_AUTOINIT'] == '1') {
-      Future<void>.microtask(_initialize);
+      Future<void>.microtask(_autoFlow);
+    }
+  }
+
+  Future<void> _autoFlow() async {
+    await _initialize();
+    if (!mounted) return;
+    if (Platform.environment['WHISPER_EXAMPLE_AUTOTRANSCRIBE'] == '1' &&
+        (_init?.isAvailable ?? false)) {
+      await _transcribe();
     }
   }
 
@@ -77,6 +88,7 @@ class _ExampleHomeState extends State<ExampleHome> {
   }
 
   void _addLog(String message) {
+    stdout.writeln('[whisper_example] $message');
     if (!mounted) return;
     setState(() {
       _log.insert(0, message);

@@ -1,6 +1,5 @@
 # Binarios y modelos descargados (generados en runtime o con tool/download_whisper.dart)
-/assets/bin/
-/assets/models/
+/assets/
 
 # Assets generados en runtime por el ejemplo Flutter (se crean bajo el CWD
 # de la app host al inicializar el runner; ver example/)

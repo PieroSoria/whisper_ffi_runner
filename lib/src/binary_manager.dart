@@ -3,7 +3,6 @@ import 'dart:convert';
 import 'dart:io';
 
 import 'package:http/http.dart' as http;
-import 'package:package_config/package_config.dart';
 import 'package:path/path.dart' as p;
 
 import 'exceptions.dart';
@@ -49,9 +48,9 @@ class ResolvedRelease {
 /// El directorio `<assets>` sigue el mismo procedimiento que
 /// `ffmpeg_ffi_runner`: ruta explícita (constructor o variable de entorno
 /// [WhisperBinaryManager.envAssetsDir]; una ruta relativa se interpreta
-/// respecto al directorio de trabajo actual) > `assets/` bajo la raíz del
-/// paquete (vía `package_config`) **solo si ya existe** > `<cwd>/assets`,
-/// que se **crea automáticamente si no existe**.
+/// respecto al directorio de trabajo actual) > `<cwd>/assets`, que se
+/// **crea automáticamente si no existe**. Siempre apunta al proyecto donde se
+/// **usa** el paquete (la app host), nunca al directorio del paquete mismo.
 class WhisperBinaryManager {
   /// Repositorio upstream de whisper.cpp en GitHub.
   static const String repo = 'ggml-org/whisper.cpp';
@@ -123,11 +122,10 @@ class WhisperBinaryManager {
   /// 1. Valor pasado al constructor o variable de entorno [envAssetsDir]
   ///    (una ruta relativa se interpreta respecto al directorio de trabajo
   ///    actual).
-  /// 2. `assets/` bajo la raíz del paquete (vía `package_config`) **solo si
-  ///    ya existe** — así un paquete que trae recursos empaquetados usa los
-  ///    suyos, pero una dependencia hosteada (pub-cache) no los escribe ahí.
-  /// 3. Fallback: `<cwd>/assets` — la carpeta de la aplicación host, que se
-  ///    **crea automáticamente si no existe**.
+  /// 2. Fallback: `<cwd>/assets` — la carpeta de la aplicación host (el
+  ///    proyecto donde se **usa** el paquete), que se **crea automáticamente
+  ///    si no existe**. Nunca se escribe bajo el directorio del paquete mismo
+  ///    (puede estar en pub-cache y ser de solo lectura).
   Future<String> get assetsDir async {
     final configured = _assetsDir ?? Platform.environment[envAssetsDir];
     if (configured != null && configured.isNotEmpty) {
@@ -147,24 +145,17 @@ class WhisperBinaryManager {
       p.isAbsolute(path) ? path : p.join(Directory.current.path, path);
 
   /// Resuelve el directorio `<assets>` por defecto (ver [assetsDir]).
+  ///
+  /// Siempre apunta al proyecto donde se **usa** el paquete (la app host),
+  /// nunca al directorio del paquete mismo. Esto garantiza que los binarios y
+  /// modelos descargados queden bajo el control del proyecto consumidor, no
+  /// bajo el del paquete (que puede estar en pub-cache y ser de solo lectura).
   static Future<String> resolveDefaultAssetsDir() async {
     final envOverride = Platform.environment[envAssetsDir];
     if (envOverride != null && envOverride.isNotEmpty) {
       return resolveAgainstCwd(envOverride);
     }
-    try {
-      final config = await findPackageConfig(Directory.current);
-      final pkg = config?['whisper_ffi_runner'];
-      if (pkg != null) {
-        // Igual que ffmpeg_ffi_runner: solo se usa el `assets/` del propio
-        // paquete si YA existe (paquete que lo trae empaquetado). En una
-        // dependencia hosteada (pub-cache) no existe y se cae al fallback.
-        final candidate = p.join(pkg.root.toFilePath(), 'assets');
-        if (Directory(candidate).existsSync()) return candidate;
-      }
-    } catch (_) {
-      // Sin package_config (p. ej. ejecutable compilado): se usa el CWD.
-    }
+    // Siempre usar <cwd>/assets: el proyecto donde se usa el paquete.
     return p.join(Directory.current.path, 'assets');
   }
 
@@ -441,7 +432,21 @@ class WhisperBinaryManager {
     final exePath = p.join(binDir, platform.executableName);
 
     // 1) Binario previamente instalado en assets/bin/<os>/<arch>/.
-    if (File(exePath).existsSync()) return exePath;
+    if (File(exePath).existsSync()) {
+      // Mismo chequeo que la descarga: si el binario cacheado no arranca
+      // (arquitectura incorrecta, dylibs faltantes...), se regenera en vez de
+      // devolverlo y fallar en cada transcripción.
+      try {
+        await _verifyExecutableRuns(exePath);
+        return exePath;
+      } on WhisperException catch (e) {
+        stderr.writeln(
+          '[whisper_ffi_runner] El binario cacheado $exePath no es usable '
+          '(${e.message}); se buscará/obtendrá uno nuevo.',
+        );
+        _deleteQuietlyFile(exePath);
+      }
+    }
 
     // 2) Descarga automática desde GitHub Releases (macOS, Windows o Linux).
     if (allowDownload) {
@@ -460,6 +465,14 @@ class WhisperBinaryManager {
           await _extractArchive(archivePath, extractDir);
           _installBinaries(extractDir, binDir);
           if (File(exePath).existsSync()) {
+            // Verificación defensiva: el binario descargado debe ARRANCAR en
+            // esta plataforma. Un release puede publicar un ejecutable roto
+            // (p. ej. el asset macOS de v1.0.0 trae solo `whisper-cli` sin las
+            // `.dylib` que referencia vía @rpath, y falla con "Library not
+            // loaded"). Sin esta comprobación se instalaría y todo `transcribe`
+            // fallaría después; al lanzar, el catch de abajo activa los
+            // fallbacks de macOS (binario del sistema o compilación local).
+            await _verifyExecutableRuns(exePath);
             _executableDownloaded = true;
             stderr.writeln('[whisper_ffi_runner] Binarios instalados en $binDir');
             return exePath;
@@ -757,6 +770,43 @@ class WhisperBinaryManager {
       if (dir.existsSync()) dir.deleteSync(recursive: true);
     } catch (_) {
       // Mejor effort: el directorio temporal del SO se limpiará después.
+    }
+  }
+
+  void _deleteQuietlyFile(String path) {
+    try {
+      final f = File(path);
+      if (f.existsSync()) f.deleteSync();
+    } catch (_) {
+      // Mejor effort: si no se puede borrar, el chequeo de arranque lo
+      // descartará en cada uso.
+    }
+  }
+
+  /// Verifica que [exePath] sea un ejecutable que ARRANCA en esta plataforma
+  /// ejecutándolo con `--version`. Lanza [WhisperException] si el proceso
+  /// falla (p. ej. "Library not loaded" por dylibs faltantes o arquitectura
+  /// incorrecta), para que el llamador pueda activar los fallbacks.
+  Future<void> _verifyExecutableRuns(String exePath) async {
+    ProcessResult result;
+    try {
+      result = await Process.run(exePath, const ['--version'])
+          .timeout(const Duration(seconds: 30));
+    } on TimeoutException {
+      throw WhisperException(
+        'El binario $exePath no respondió a --version en 30s.',
+      );
+    } catch (e) {
+      throw WhisperException(
+        'El binario $exePath no se pudo ejecutar ($e).',
+      );
+    }
+    if (result.exitCode != 0) {
+      final stderrText = (result.stderr as String).trim();
+      throw WhisperException(
+        'El binario $exePath falló al ejecutarse '
+        '(exit code ${result.exitCode}${stderrText.isEmpty ? '' : ': $stderrText'}).',
+      );
     }
   }
 }
